@@ -39,6 +39,8 @@ import   writes the vi_text column in. Vietnamese is longer than Japanese,
          confirms the address, so the ' and " Google Sheets drops ('then'
          -> then') are ignored there, and a vi that lost the same leading '
          gets it back; the report names those rows.
+         Save-slot titles (see "Slot titles" below) are broken to fit the
+         slot when the mod's ui font is found next to exefs.
 check    lists what is found, then moves every string to the new area
          unchanged, checks that each pointer reads the same string there and
          that undoing it gives the program back byte for byte.
@@ -52,6 +54,25 @@ shows, and stay Japanese (not in the sheet; a row for one is skipped):
     0x55ad30 pairs イメージマスクα.png with imagemask_a.png, the file it
     loads - translate the left column and the lookup misses
   - strings the code hands straight to wcscmp / wmemcmp ... (振り子)
+
+Slot titles. The 56 story nodes are a table in .data (0x54fd98, 24 bytes
+each) of three pointers: chapter ("七天礼【第五節】"), the full title (flowchart,
+scene replay) and the title for the save slot. The slot's text box (font ui,
+scale 0.914, 352 px of room at x 41 in a 1920 px screen) draws "\\n" and the
+title's own ￥ｎ as line breaks and never wraps, so a long title runs over the
+next slot (user, 2026-11-22, slot 19: 蛍琴が呼ぶ古の調べ = 37 Vietnamese
+letters, ~480 px). Where the Japanese has a long title it also has a second
+string with ￥ｎ (cut short with …), but the 22 short titles point at ONE
+string from both places, and a translation of it cannot have a break for the
+slot only. import therefore, for every node:
+  - slot string of its own (separate row): lines over the room are rejoined
+    and broken again at the best word gap;
+  - shared string: when the title is wider than the room, the slot pointer
+    alone gets a string of its own (the same text broken with ￥ｎ), written
+    beside the other translations; the flowchart and the replay list keep the
+    unbroken one.
+Two lines is all the slot has height for (the third would leave the panel);
+a title that is too wide even for two is broken in the middle and listed.
 
 The NSO is written with its segments uncompressed (the loader takes both)
 and their hashes recomputed. The read redirects of the 02/10 patch's main
@@ -468,16 +489,34 @@ class Exe(object):
         return out
 
 
-def build(exe, writes):
+def rela_entry(exe, a, place):
+    """The relocation entry of string a whose place (r_offset) is `place`."""
+    found = [at for kind, at in exe.refs[a] if kind == 'rela' and struct.unpack_from('<Q', exe.img, at)[0] == place]
+    if len(found) != 1:
+        raise ValueError('0x%x: %d relocations at 0x%x, expected one' % (a, len(found), place))
+    return found[0]
+
+
+def build(exe, writes, extras=(), placed=None):
     """writes: {address of a Japanese string: text, already in the font's
-    codes} -> (new main, {address: where its translation went})."""
+    codes} -> (new main, {address: where its translation went}).
+
+    extras: [(address, place, text)] - one pointer of string `address`, the
+    relocation at `place`, gets a string of its own instead of the
+    translation the others get (a shared title broken for the save slot).
+    placed, if given, is filled with {index in extras: where its text went}."""
     img = bytearray(exe.img)
     start = align(exe.data_moff + exe.data_size + exe.bss)
+    items = dict(writes)
+    over = {}                                    # relocation entry -> key of its own string
+    for i, (a, place, text) in enumerate(extras):
+        items[-(i + 1)] = text
+        over[rela_entry(exe, a, place)] = -(i + 1)
     code = sorted(a for a in writes if any(k != 'rela' for k, _ in exe.refs[a]))
-    plain = sorted(a for a in writes if a not in code)
+    plain = sorted(a for a in items if a not in code)
     npatch = sum(2 * len(exe.refs[a]) for a in writes)        # room for a qword beside each addend
     head = 32 + 24 * npatch + 16 * len(writes)
-    size = lambda a: 4 * (len(writes[a]) + 1)
+    size = lambda a: 4 * (len(items[a]) + 1)
     where, gaps = {}, []
     page = align(start + head)
     gaps.append([align(start + head, 8), page])
@@ -498,7 +537,7 @@ def build(exe, writes):
             tail = align(tail + size(a), 8)
     end = align(max(tail, page) + 16)
     img.extend(bytes(end - len(img)))
-    for a, t in writes.items():
+    for a, t in items.items():
         enc = ''.join(t).encode('utf-32le') + b'\0\0\0\0'
         img[where[a]:where[a] + len(enc)] = enc
     patches, done = [], {}
@@ -509,13 +548,14 @@ def build(exe, writes):
                 raise ValueError('0x%x duoc tro boi ca 0x%x lan 0x%x' % (at, done[(kind, at)], a))
             done[(kind, at)] = a
             if kind == 'rela':
+                target = where[over[at]] if at in over else new       # one pointer may have a string of its own
                 old = struct.unpack_from('<Q', img, at + 16)[0]
                 patches.append((2, at + 16, old))
-                struct.pack_into('<q', img, at + 16, new)
+                struct.pack_into('<q', img, at + 16, target)
                 off = struct.unpack_from('<Q', img, at)[0]
                 if off + 8 <= exe.data_moff + exe.data_size and struct.unpack_from('<Q', img, off)[0] == a:
                     patches.append((3, off, a))
-                    struct.pack_into('<Q', img, off, new)
+                    struct.pack_into('<Q', img, off, target)
             else:
                 old = u32(img, at)
                 patches.append((1, at, old))
@@ -529,12 +569,17 @@ def build(exe, writes):
         struct.pack_into('<QQ', img, p, a, where[a])
         p += 16
     struct.pack_into('<8sII', img, end - 16, MAGIC, start, 0)
-    return exe.nso.write(img, end - exe.data_moff, 0), where
+    if placed is not None:
+        placed.update((i, where[-(i + 1)]) for i in range(len(extras)))
+    return exe.nso.write(img, end - exe.data_moff, 0), dict((a, w) for a, w in where.items() if a in writes)
 
 
-def verify(raw, exe, writes, where):
+def verify(raw, exe, writes, where, extras=(), placed=None):
     """Open what build wrote and check it. -> list of problems."""
     out = []
+    own = {}                                     # relocation entry -> index of the extra string it points at
+    for i, (a, place, text) in enumerate(extras):
+        own[rela_entry(exe, a, place)] = i
     new = Exe(raw)
     if (new.text_size, new.ro_size, new.data_size, new.bss) != (exe.text_size, exe.ro_size, exe.data_size, exe.bss) \
             or new.img != exe.img:
@@ -544,6 +589,8 @@ def verify(raw, exe, writes, where):
     img = Nso(raw).image()
     for a, t in sorted(writes.items()):
         for kind, at in exe.refs[a]:
+            if at in own:
+                continue
             try:
                 got = resolve(img, kind, at)
             except ValueError as e:
@@ -552,9 +599,93 @@ def verify(raw, exe, writes, where):
                 out.append('0x%x: %s 0x%x tro toi %s, phai la 0x%x' % (a, kind, at, got, where[a]))
         if read_text(img, where[a]) != t:
             out.append('0x%x: ban dich doc lai khong dung' % a)
+    for at, i in sorted(own.items()):
+        want = (placed or {}).get(i)
+        got = resolve(img, 'rela', at)
+        if want is None or got != want:
+            out.append('chuoi rieng cua o luu so %d: con tro toi 0x%x, phai la %s' % (i, got, want and hex(want)))
+        elif read_text(img, want) != extras[i][2]:
+            out.append('chuoi rieng cua o luu so %d doc lai khong dung' % i)
     if redirects(img[:exe.text_size]) != redirects(exe.img[:exe.text_size]):
         out.append('doan chuyen huong cua ban patch bi thay doi')
     return out
+
+
+# ---------------------------------------------------------------- slot titles
+
+NODES = 0x54fd98            # .data: the story's nodes, three pointers each: chapter, title, slot title
+NODE_SIZE = 24
+BREAK = '￥ｎ'               # the slot's text box turns this into a line break
+SLOT_SCALE = 0.914          # the slot text is the ui font at this scale (4 measurements on 2 screenshots: 0.913-0.914)
+SLOT_ROOM = 352             # px of a 1920 px screen from the text's left edge to the slot panel's right edge
+SLOT_MARGIN = 5             # px kept clear, in the font's own advance units
+
+
+def story_nodes(exe, table=NODES, mark='【'):
+    """[(place, chapter, title, slot title)]: the addresses of the Japanese
+    strings of each node, place = where the node's first pointer sits. Empty
+    for a program that has no such table."""
+    rel = relative_relocs(exe.img)
+    out, place = [], table
+    while True:
+        try:
+            ch, t, s = [rel[place + 8 * k] for k in range(3)]
+        except KeyError:
+            break
+        if not all(a in exe.strings for a in (ch, t, s)) or mark not in exe.strings[ch]:
+            break
+        out.append((place, ch, t, s))
+        place += NODE_SIZE
+    return out
+
+
+def slot_limit():
+    """The widest slot line, in the ui font's advance units."""
+    return int(SLOT_ROOM / SLOT_SCALE) - SLOT_MARGIN
+
+
+def slot_wrap(text, width, limit):
+    """text (breaks allowed) -> (the title in at most two lines, joined with
+    the break, fits?). The split is the word gap that leaves the longer of
+    the two lines shortest; fits says whether that line is within the limit."""
+    words = text.replace(BREAK, ' ').replace('\n', ' ').split()
+    flat = ' '.join(words)
+    if width(flat) <= limit:
+        return flat, True
+    best = None
+    for i in range(1, len(words)):
+        a, b = ' '.join(words[:i]), ' '.join(words[i:])
+        wide = max(width(a), width(b))
+        if best is None or wide < best[0]:
+            best = (wide, a + BREAK + b)
+    if best is None:
+        return flat, False
+    return best[1], best[0] <= limit
+
+
+def slot_titles(exe, writes, texts, width, limit, enc=lambda t: t, table=NODES, mark='【'):
+    """Make every node's slot title fit. writes ({address: text in the font's
+    codes}) is changed for a slot string of its own; a title shared with the
+    flowchart gets an extra instead. texts: {address: the text before the
+    font's codes}; width: text in the font's codes -> px; enc: text -> the
+    font's codes.
+    -> (extras for build [(address, place, encoded text)], [(chapter address,
+    text, fits)] of every title that was broken)."""
+    w = lambda t: width(enc(t))
+    extras, done = [], []
+    for place, ch, t, s in story_nodes(exe, table, mark):
+        text = texts.get(s)
+        if text is None:
+            continue
+        if max(w(l) for l in text.split(BREAK)) <= limit:
+            continue
+        new, fits = slot_wrap(text, w, limit)
+        done.append((ch, new, fits))
+        if t == s:
+            extras.append((s, place + 16, enc(new)))
+        else:
+            writes[s] = enc(new)
+    return extras, done
 
 
 # ---------------------------------------------------------------- sheet
@@ -804,6 +935,7 @@ def plan(rows, exe, fmap):
         enc, unknown = encode(text, fmap)
         writes[a] = enc
         rep['action'] = 'write'
+        rep['text'] = text
         warn = ['brackets'] if books else (['quotes'] if quoted else [])
         if sorted(BUTTON.findall(text)) != sorted(BUTTON.findall(jp)):
             warn.append('buttons')
@@ -873,7 +1005,15 @@ def cmd_export(path, out, map_path):
     return 0
 
 
-def cmd_import(path, sheet, map_path, out, report, apply):
+def slot_face(main_path, ui_font=None):
+    """The ui font's advances (the slot text's font): the given file, or the mod's own next to exefs."""
+    import overflow
+    p = ui_font or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(main_path))),
+                                'romfs', 'spec_win', 'font', 'ui.font.memfs')
+    return overflow.Face.load(p, 'ui') if os.path.exists(p) else None
+
+
+def cmd_import(path, sheet, map_path, out, report, apply, ui_font=None):
     exe = open_exe(path)
     say_found(exe)
     fmap = load_map(map_path)
@@ -898,8 +1038,22 @@ def cmd_import(path, sheet, map_path, out, report, apply):
         print('%d cau co ky hieu nut {..} khac tieng Nhat - xem bao cao' % nbtn)
     if exe.current and not writes:
         print('khong con cau nao duoc dich: exe ra se giong exe goc (bo ban dich cu)')
-    raw, where = build(exe, writes)
-    problems = verify(raw, exe, writes, where)
+    extras, placed = [], {}
+    if story_nodes(exe):
+        face = slot_face(path, ui_font)
+        if face is None:
+            print('o luu: khong thay font ui canh exefs (romfs/spec_win/font/ui.font.memfs) - '
+                  'tieu de chuong khong duoc ngat dong; them --ui-font')
+        else:
+            texts = dict((x['r']['address'], x['text']) for x in rep if x['action'] == 'write')
+            extras, broke = slot_titles(exe, writes, texts, face.width, slot_limit(), lambda t: encode(t, fmap)[0])
+            tight = [b for b in broke if not b[2]]
+            print('o luu: %d tieu de chuong ngat dong lai cho vua o (%d dung chung voi so do chuong nen o luu co chuoi rieng); '
+                  '%d con qua rong ngay ca khi chia 2 dong' % (len(broke), len(extras), len(tight)))
+            for ch, text, _ in tight:
+                print('  qua rong: %s' % text.replace(BREAK, ' / '))
+    raw, where = build(exe, writes, extras, placed)
+    problems = verify(raw, exe, writes, where, extras, placed)
     if problems:
         print('KIEM TRA LOI:')
         for p in problems[:30]:
@@ -949,6 +1103,8 @@ def main():
     ap.add_argument('--map', help='font encoding (.json) from applysheet.py --map; needed by import')
     ap.add_argument('--out', help='import: folder the new main goes to (exefs inside the mod)')
     ap.add_argument('--report', help='import: CSV of every row and what was done with it')
+    ap.add_argument('--ui-font', help='import: ui.font.memfs whose advances size the save slot (default: the mod\'s own, '
+                    'next to exefs)')
     ap.add_argument('--apply', action='store_true', help='import: write the file')
     a = ap.parse_args()
     if a.cmd == 'export':
@@ -956,7 +1112,7 @@ def main():
     if a.cmd == 'import':
         if not a.sheet or not a.map or not a.out:
             ap.error('import: can bang dich, --map va --out')
-        return cmd_import(a.main, a.sheet, a.map, a.out, a.report, a.apply)
+        return cmd_import(a.main, a.sheet, a.map, a.out, a.report, a.apply, a.ui_font)
     return cmd_check(a.main)
 
 

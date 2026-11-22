@@ -261,6 +261,19 @@ class ApplySheetTest(unittest.TestCase):
         self.assertGreater(long.count('\n'), 0)
         self.assertTrue(all(tags.vis(line) <= tags.WRAP for line in long.split('\n')))
 
+    def test_the_indent_jp_puts_under_its_quote_is_dropped_with_the_quote(self):
+        n = applysheet.normalize
+        # JP: every line after the first starts with a full-width space, after its tags
+        self.assertEqual(n('#T0「Hử... Được rồi.\n#T1\u3000Nếu Naya đã nói vậy...」\n#T2 Nếu X đã nói vậy...」\n#T0'),
+                         '#T0Hử... Được rồi.\n#T1Nếu Naya đã nói vậy...\n#T2Nếu X đã nói vậy...\n#T0')
+        self.assertEqual(n('#P(230,800)Ôi chao...!\n#P(470,800) Nữ Vương\n#P( 230 , 890 )  từ thuở'),
+                         '#P(230,800)Ôi chao...!\n#P(470,800)Nữ Vương\n#P( 230 , 890 )từ thuở')
+        self.assertEqual(n('Dòng đầu\n  Dòng sau'), 'Dòng đầu\nDòng sau')
+        self.assertEqual(n('#C(TR,0xff0000ff) đỏ'), '#C(TR,0xff0000ff)đỏ')
+        # a tag in the middle of a line keeps the space after it
+        self.assertEqual(n('Nên #T1Naya#T2X#T0 này, hôm nay'), 'Nên #T1Naya#T2X#T0 này, hôm nay')
+        self.assertEqual(n('Nên em #T1 Naya'), 'Nên em #T1 Naya')
+
     def test_learns_the_font_from_the_mod_and_encodes(self):
         jp = {'A.tat': ['一', '二', '三']}
         mod = {'A.tat': ['mばt', 'Viるt', 'khác hẳn']}
@@ -999,6 +1012,55 @@ class ExeTextTest(unittest.TestCase):
         self.assertEqual(exetext.read_text(img, S1), '前回と同じ名前を使用します｡')     # JP bytes stay
         self.assertEqual(exetext.read_text(img, where[S1]), writes[S1])
 
+    def test_slot_wrap_breaks_at_the_word_gap_that_balances_the_lines(self):
+        width = lambda t: 10 * len(t)
+        self.assertEqual(exetext.slot_wrap('aaa bbb', width, 100), ('aaa bbb', True))          # fits: no break
+        self.assertEqual(exetext.slot_wrap('aaa\uffe5\uff4ebbb ccc ddd', width, 100), ('aaa bbb\uffe5\uff4eccc ddd', True))
+        self.assertEqual(exetext.slot_wrap('aaaaaaaaaaaaaaaa', width, 100), ('aaaaaaaaaaaaaaaa', False))   # one word
+        text, fits = exetext.slot_wrap('aaaa bbbb cccc dddd eeee', width, 100)                  # 2 lines are not enough
+        self.assertEqual((text, fits), ('aaaa bbbb\uffe5\uff4ecccc dddd eeee', False))    # 90|140 and 140|90 tie: the first
+
+    def test_a_node_table_is_found_by_its_pointers(self):
+        exe = exetext.Exe(make_main(extra_relas=((0x20c0, S1), (0x20c8, S4), (0x20d0, S4))))
+        self.assertEqual(exetext.story_nodes(exe, 0x20c0, ''), [(0x20c0, S1, S4, S4)])
+        self.assertEqual(exetext.story_nodes(exe, 0x20c0), [])                  # S1 has no 【: not a chapter
+        self.assertEqual(exetext.story_nodes(exe), [])                          # no table at the real address
+
+    def test_a_shared_title_gets_a_slot_string_of_its_own(self):
+        exe = exetext.Exe(make_main(extra_relas=((0x20c0, S1), (0x20c8, S4), (0x20d0, S4))))
+        title = 'Đây là tên rất dài của chương'
+        writes = {S1: 'Chương', S4: title}
+        extras, broke = exetext.slot_titles(exe, writes, dict(writes), lambda t: 10 * len(t), 150, table=0x20c0, mark='')
+        self.assertEqual(extras, [(S4, 0x20d0, 'Đây là tên rất\uffe5\uff4edài của chương')])
+        self.assertEqual([(b[1], b[2]) for b in broke], [('Đây là tên rất\uffe5\uff4edài của chương', True)])
+        self.assertEqual(writes[S4], title)                                      # the flowchart's string is not touched
+        placed = {}
+        raw, where = exetext.build(exe, writes, extras, placed)
+        self.assertEqual(exetext.verify(raw, exe, writes, where, extras, placed), [])
+        img = exetext.Nso(raw).image()
+        rela = lambda k: struct.unpack_from('<q', img, RELA + 24 * k + 16)[0]    # relocations 5 and 6 = the node's title, slot title
+        self.assertEqual((rela(5), rela(6)), (where[S4], placed[0]))
+        self.assertNotEqual(where[S4], placed[0])
+        self.assertEqual(exetext.read_text(img, placed[0]), extras[0][2])
+        self.assertEqual(exetext.read_text(img, where[S4]), title)
+        self.assertEqual(where[S4] % 0x1000, 0)                                  # S4 is also reached by an ADR: page aligned
+        # the extra string is undone with the rest, and a second import starts from the original program
+        again = exetext.Exe(raw)
+        self.assertEqual(again.img, exe.img)
+        self.assertEqual(exetext.build(again, writes, extras)[0], raw)
+
+    def test_a_slot_string_of_its_own_is_broken_again_only_when_it_runs_over(self):
+        exe = exetext.Exe(make_main(extra_relas=((0x20c0, S1), (0x20c8, S4), (0x20d0, S2 + 4))))
+        width = lambda t: 10 * len(t)
+        writes = {S1: 'Một', S4: 'aaaa bbbb cccc dddd', S2 + 4: 'aaaa bbbb cccc\uffe5\uff4edd'}
+        extras, broke = exetext.slot_titles(exe, writes, dict(writes), width, 100, table=0x20c0, mark='')
+        self.assertEqual(extras, [])                                             # not shared: a string of its own, rewritten in place
+        self.assertEqual(writes[S2 + 4], 'aaaa bbbb\uffe5\uff4ecccc dd')
+        fits = {S1: 'Một', S4: 'aaaa bbbb cccc dddd', S2 + 4: 'aaaa bbbb\uffe5\uff4ecccc dd'}
+        before = dict(fits)
+        self.assertEqual(exetext.slot_titles(exe, fits, dict(fits), width, 100, table=0x20c0, mark=''), ([], []))
+        self.assertEqual(fits, before)                                           # the translators' own break is kept
+
     def test_import_on_its_own_output_starts_from_the_original(self):
         exe = exetext.Exe(make_main(compress=True))
         first, _ = exetext.build(exe, {S1: 'Một', S4: 'Hai'})
@@ -1386,6 +1448,19 @@ class ExePatchTest(unittest.TestCase):
         ev = {s.at: s for s in self.patch('ev-route-split').sites}
         self.assertEqual(exepatch.branch_target(ev[0x887d8].old[0][0], 0x887d8), 0x2f0b00)
         self.assertEqual(exepatch.branch_target(ev[0x887d8].new[0], 0x887d8), rat)
+
+    def test_flo_route_first_swaps_the_two_string_arguments_of_the_route_key(self):
+        sites = dict((x.at, x) for x in self.patch('flo-route-first').sites)
+        self.assertEqual(sorted(sites), [0xb5194, 0xb51a0])
+        reg = lambda w: w & 31                       # Rd / Rt
+        csel, ldr = sites[0xb5194], sites[0xb51a0]
+        # csel x2, x8, x9, eq -> csel x3, ...: the route name moves to the second %ls
+        self.assertEqual((reg(csel.old[0][0]), reg(csel.new[0])), (2, 3))
+        self.assertEqual(csel.old[0][0] & ~31, csel.new[0] & ~31)
+        # ldr x3, [x8, #344] -> ldr x2, ...: ルート (message entry 43) moves to the first
+        self.assertEqual((reg(ldr.old[0][0]), reg(ldr.new[0])), (3, 2))
+        self.assertEqual(ldr.old[0][0] & ~31, ldr.new[0] & ~31)
+        self.assertEqual((ldr.new[0] >> 10) & 0xfff, 43)
 
     def test_route_first_stub_and_branches(self):
         sites = {s.at: s for s in self.patch('route-first').sites}

@@ -27,7 +27,9 @@ sheet's:
   1. NFC; 「」『』“” and zero-width spaces dropped, the ideographic space
      written as a space. " stays: the 02/10 builder wrote it as ' (its font
      may have had no "), and every font font.py draws has " (2026-11-12);
-     the sheet's doubled line breaks (its form of the game's \\r\\n) folded
+     the sheet's doubled line breaks (its form of the game's \\r\\n) folded;
+     the space a line opens with after its #T / #P / #C tags is dropped (JP
+     indents under the 「 this builder drops, see LINE_INDENT)
   2. each paragraph wrapped at 62 visible characters (tags.builder_wrap)
   3. letters encoded for the patch font, which puts Vietnamese letters on
      kana code points (ệ -> る)
@@ -157,12 +159,22 @@ def loose_kinds(game, cell):
     return kinds or None
 
 
+# JP indents every line of a spoken line after the first by one full-width
+# space, under the 「 that opens it ("#T1\u3000ナーヤが、...", "#P(470,800)\u3000..."),
+# and this builder drops the 「: a space kept in front of a line (after its
+# #T / #P / #C tags) only pushes it one letter right of the first line
+# (user's screenshot, 2026-11-22; 270 lines in 28 scripts). A tag in the
+# middle of a line keeps the space after it: "Naya#T0 đã nói".
+LINE_INDENT = re.compile(r'(?m)^((?:#(?:T[012]|KW)|#P\(\s*-?\d+\s*,\s*-?\d+\s*\)|#C\([^)]*\))*)[ ]+')
+
+
 def normalize(cell):
     """A sheet cell as game text, before wrapping and the font encoding."""
     t = unicodedata.normalize('NFC', cell).translate(DROP)
     for a, b in SUBST:
         t = t.replace(a, b)
-    return re.sub(r'\n{2,}', '\n', t.replace('\r\n', '\n').replace('\r', '\n'))
+    t = re.sub(r'\n{2,}', '\n', t.replace('\r\n', '\n').replace('\r', '\n'))
+    return LINE_INDENT.sub(r'\1', t)
 
 
 def prepare(cell):

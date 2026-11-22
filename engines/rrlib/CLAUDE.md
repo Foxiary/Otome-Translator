@@ -276,7 +276,7 @@ not been seen in game yet.
 JP 1.0.0 program first. Read off the JP main; addresses are the same in
 every build (exetext.py keeps .text). Patches: `flo-title-rows` (flowchart
 title box horizontal, one word per line), `flo-hint-bottom` (flowchart
-button help), `ev-title-rows` and `ev-route-split` (scene replay list,
+button help), `flo-route-first` (route-head label "Tuyến Karma", below), `ev-title-rows` and `ev-route-split` (scene replay list,
 below), `default-name` (heroine name check, below), `route-first` (save
 slot text, below), `hint-hide` (button help hidden higher, below),
 `losa-route` (save/load screen character, below). Routines live in free words before .rodata: 0x2f1f88 (shared by the two title patches,
@@ -307,6 +307,32 @@ the patch makes the slide 2 x height at 0x47058 (edge 1640), 0x7f1fc
 (1196), 0x1291f8 (1258, affection); hidden box ends at ~-26. The
 flowchart's slide (0xae91c) is flo-hint-bottom's. Installed 2026-11-14
 10:15 (main.bak34 = before); user confirmed the marks gone in game the same day.
+
+**Flowchart route heads** (`flo-route-first`). Each character's route-head
+node has no 【: the flowchart setup (0xb4cb0..0xb5140, six characters) puts its
+text in a map as the key `swprintf("B%02d:%ls%ls", id, route name, ルート)`
+(0xb51b4; `A%02d:` + name at 0xb4f60 is the character's own entry), and the
+title box shows the key after its 4-character prefix. Vietnamese "Karma" +
+"Tuyến " (trailing space, for the slot's "Tuyến Karma") drew "KarmaTuyến", one
+150 px word cut by the 149 px hole in the art (user screenshot, 2026-11-22;
+"Tuyến Karma" is the form the user wants). The patch swaps the two %ls
+arguments (0xb5194 csel x2 -> x3, 0xb51a0 ldr x3 -> x2), so the key reads
+"B06:Tuyến Karma" and flo-title-rows' space-to-break routine puts a word on a
+line. Nothing else depends on the order: the only other use of ルート there,
+`ends_with(text, ルート)` at 0xb900c (0x76d30; 0x76b20 is its `starts_with`
+twin), already misses in Vietnamese because flo-title-rows' format ends the
+text with a line break, and 0xb4cb0.. only tests key.substr(4) == name.
+Installed 2026-11-22 17:5x (main.bak4 = before); not seen in game.
+
+**Save slot titles** (`exetext import`). The slot's text box (ui font, scale
+0.914, 352 px of room, two lines of height) breaks only at `\n` / `￥ｎ`, so a
+long Vietnamese chapter title runs over the next slot. Node table: .data
+0x54fd98, 56 x (chapter, full title, slot title); 22 short titles use one string
+for both the flowchart and the slot. import measures every slot title in the
+mod's ui font (limit 380 advance px) and breaks it at the best word gap with
+`￥ｎ`; a shared title gets a string of its own for the slot pointer only
+(`build(..., extras)`). Six titles stay too wide for two lines and need a
+shorter translation. See `slot_titles` in exetext.py.
 
 **Save slot text** (load/save lists, `LISTSAVE_INFO`). A slot's two lines
 ("Fey Route" / chapter title) are built by 0x1654d0 when it is saved and

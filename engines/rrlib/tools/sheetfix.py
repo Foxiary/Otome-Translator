@@ -50,6 +50,10 @@ def read_sheet(path):
         if not all(k in ix for k in NEED):
             continue
         for rn, r in enumerate(it, start=2):
+            # a sheet saved without cell dimensions (v1.1) gives blank rows as
+            # () and drops trailing empty cells: pad to the header's width
+            if len(r) < len(hdr):
+                r = tuple(r) + (None,) * (len(hdr) - len(r))
             if r[ix['jp_text']] is None or r[ix['const_index']] is None:
                 continue
             g = lambda k: r[ix[k]] if k in ix else None

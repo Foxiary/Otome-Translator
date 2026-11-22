@@ -69,6 +69,23 @@ flo-hint-bottom   The flowchart's button help ({A} 決定 {X} 現在地 {L}{R}
     to y 1080. The first version, flo-hint-right (right edge 1576, top 22),
     is updated by apply.
 
+flo-route-first   The flowchart's route-head nodes (one per character) have
+    no 【 in their text: the flowchart setup (0xb4cb0..0xb5140, six characters)
+    builds the node's name with swprintf("B%02d:%ls%ls", id, route name,
+    ルート) at 0xb51b4 - a key kept in a map, whose text after the 4-character
+    prefix is what the title box shows. JP reads "カルマルート"; Vietnamese
+    "Karma" + "Tuyến " gave "KarmaTuyến" (the word's space is trailing, for the
+    save slot's "Tuyến Karma"): one 150 px word, cut at both ends by the 149 px
+    hole in the art (user's screenshot, 2026-11-22: "<armaTuyến"; the user: it
+    must read "Tuyến Karma"). The patch swaps the two %ls arguments, so the key
+    is "B06:Tuyến Karma" and flo-title-rows' space-to-break routine puts one
+    word on a line. Two instructions: 0xb5194 csel x2 -> x3 (the name) and
+    0xb51a0 ldr x3 -> x2 (ルート from the message table, entry 43). The only
+    other use of the key text, ends_with(text, ルート) at 0xb900c (0x76d30,
+    which tells a route-head node), already misses in Vietnamese: flo-title-rows'
+    format ends the text with a line break. Nothing compares the text with the
+    name (0xb4cb0.. tests equality of key.substr(4) and the name only).
+
 ev-title-rows   The scene replay list (ssdata/ev, title menu 回想) shows
     eight entries a page as vertical columns 80 px apart, each a number box
     ("12.") over a chapter + title box, all one character per row - one
@@ -1232,7 +1249,18 @@ def _kok_voice_patch():
                  sites)
 
 
-PATCHES = [_flo_patch(), _flo_hint_patch(), _ev_patch(), _ev_route_patch(), _name_patch(),
+# ---------------------------------------------------------------- flo-route-first
+
+def _flo_route_patch():
+    return Patch('flo-route-first', 'flowchart route head: ルート first, "Tuyến Karma" (not "KarmaTuyến")', [
+        Site(0xb5194, [(0x9a890102,)], (0x9a890103,),            # csel x2, x8, x9, eq -> csel x3, ...
+             'key "B%02d:%ls%ls": the route name becomes the second %ls (x3)'),
+        Site(0xb51a0, [(0xf940ad03,)], (0xf940ad02,),            # ldr x3, [x8, #344] -> ldr x2, ...
+             'key "B%02d:%ls%ls": ルート (message entry 43) becomes the first %ls (x2)'),
+    ])
+
+
+PATCHES = [_flo_patch(), _flo_hint_patch(), _flo_route_patch(), _ev_patch(), _ev_route_patch(), _name_patch(),
            _route_first_patch(), _hint_hide_patch(), _losa_route_patch(), _kok_voice_patch()]
 
 
