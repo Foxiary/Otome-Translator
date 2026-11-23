@@ -300,6 +300,33 @@ class ApplySheetTest(unittest.TestCase):
                          {2: 'write', 3: 'write', 4: 'japanese', 5: 'untranslated', 6: 'jp-mismatch',
                           7: 'duplicate', 8: 'write'})
 
+    def test_speaker_names_follow_speaker_vi(self):
+        # string 2 = 小鳥と戯れる男, 3 = the heroine's ${FirstName}, 4 = a name that is also a line
+        js = {'A.tat': ['', 'NameMess', '小鳥と戯れる男', '${FirstName}', '男', '女', '「はい」', '燕來']}
+        fmap, seen = {'ệ': 'る'}, set('ã')
+
+        def said(n, ci, si, svi, sjp=None, script='A.tat'):
+            r = sheet_row(n, ci, js[script][ci], 'Vâng', script)
+            return dict(r, cmd='NameMess', sci=si, sjp=js[script][si] if sjp is None else sjp, svi=svi)
+
+        rows = [said(2, 6, 2, 'Nam tử tao nhã'),
+                said(3, 6, 2, 'Nam tử tao nhã'),               # the same name again: one string
+                said(4, 6, 3, '${FirstName}'),                  # nothing to translate: left alone, no noise
+                said(5, 6, 4, 'Nam'),                           # a line writes this string: its text stays
+                said(6, 6, 5, 'Nữ', sjp='違う'),               # speaker_jp is another name: sheet of another version
+                said(7, 6, 7, 'Yến Lai の'),                   # kana left in the name
+                said(8, 6, 7, ''),                              # no speaker_vi: the mod's string stays
+                dict(sheet_row(9, 6, '「はい」', 'Vâng'), sci=None, sjp=None, svi=None)]   # no speaker at all
+        out, skipped, unknown = applysheet.speakers(rows, js, fmap, seen, taken={('A.tat', 4)})
+        self.assertEqual(dict(out['A.tat']), {2: 'Nam tử tao nhã'})
+        self.assertEqual(sorted((k[1], why) for k, why in skipped),
+                         [(4, 'line'), (5, 'jp-mismatch'), (7, 'japanese')])
+        # a second row that says something else loses to the first, and the letter table applies
+        rows = [said(2, 6, 2, 'Việt'), said(3, 6, 2, 'Khác')]
+        out, skipped, _ = applysheet.speakers(rows, js, fmap, seen)
+        self.assertEqual(dict(out['A.tat']), {2: 'Viるt'})
+        self.assertEqual([why for _, why in skipped], ['duplicate'])
+
     def test_a_pasted_csv_row_writes_only_its_vi_part(self):
         jp1 = '「……ふふ。ありがとう、皆さん。\r\n　良き一年に！」'
         jp2 = '影は濃くなっていた。\r\n蛇が這う音が、\r\nどこからか聞こえる。'

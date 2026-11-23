@@ -9,7 +9,8 @@
 --jp     folder holding the JP script.memfs + script.membody (nsp.py romfs)
 --mod    the VI mod folder the new scripts are for. Its font decides how the
          text is encoded, its exefs/main may redirect reads, and its scripts
-         keep every string the sheet has no row for (speaker names, choices).
+         keep every string the sheet has no row for (choices, a name whose
+         speaker_vi cell is empty).
 --out    where the new script.memfs + script.membody go; an existing file is
          kept as .bak
 
@@ -78,6 +79,12 @@ names every key cell that differs. The 09/11 sheet had 71 of 131.
 The font encoding is learnt from the mod: rows whose cell the mod already
 carries line up letter for letter with its string. --map saves it as JSON,
 --use-map reads one instead.
+
+Speaker names are strings of their own (speaker_const_index): each row's
+speaker_vi is written there when its speaker_jp is the game's name, as a line
+is (`speakers`). The sheet used to have none of that: a rename in speaker_vi
+("Nam tử đùa chim" -> "Nam tử tao nhã") stayed in the mod's string until
+2026-11-23, when 29 strings of 20 names caught up.
 
 A row not written keeps the mod's string, so a build is never worse than the
 mod. The report says why: jp_text that does not match the game, a cell that
@@ -476,6 +483,61 @@ def plan(rows, jp_strs, fmap, seen, keys=None, faces=None, chars=0, max_lines=ov
     return writes, report
 
 
+def speakers(rows, jp_strs, fmap, seen, taken=()):
+    """The speaker name strips: -> ({script: {index: text}}, [(script, index, why)], unknown letters).
+
+    A NameMess call pushes its speaker as a string of its own (the row's
+    speaker_const_index) and the sheet keeps its translation in speaker_vi, a
+    cell the translators edit like any other ("Nam tử đùa chim" -> "Nam tử tao
+    nhã", 2026-11-23). Until then only the mod's own strings carried them, so
+    a rename in the sheet never reached the game.
+
+    A name is written when its speaker_jp is the game's string (the same
+    dashes/《》 allowance as jp_text) and the cell is translated the way a line
+    is: not empty, not still the JP name, no kana but っ/ッ, no kanji outside
+    brackets. The first row of a string wins when another says something else.
+    taken: {(script, index)} already written as a line or a glossary key; a
+    string a line writes keeps the line's text (JP gives one string to a name
+    and to a line that reads the same)."""
+    out = collections.defaultdict(dict)
+    skipped, first, unknown = [], {}, collections.Counter()
+    for r in rows:
+        si, cell = r.get('sci'), r.get('svi')
+        if si is None or not cell or not cell.strip():
+            continue
+        js = jp_strs.get(r['script'])
+        k = (r['script'], si)
+        if js is None or si >= len(js) or loose_kinds(js[si], r.get('sjp') or '') is None:
+            skipped.append((k, 'jp-mismatch'))
+            continue
+        if k in taken:
+            skipped.append((k, 'line'))
+            continue
+        text = normalize(cell).strip()
+        if k in first:
+            if first[k] != text:
+                skipped.append((k, 'duplicate'))
+            continue
+        if flat_text(text) == flat_text(js[si].translate(DROP)):
+            # a name that reads the same in both: JP kana left as it is is untranslated, but
+            # ${FirstName} (the heroine) or ？？？ has nothing to translate
+            if exetext.japanese_left(tags.HIDDEN.sub('', text)):
+                skipped.append((k, 'untranslated'))
+            continue
+        if exetext.japanese_left(tags.HIDDEN.sub('', text)):
+            skipped.append((k, 'japanese'))
+            continue
+        enc, unk = encode(text, fmap, seen)
+        unknown.update(ch for ch, _ in unk)
+        first[k] = text
+        out[r['script']][si] = enc
+    return out, skipped, unknown
+
+
+def flat_text(t):
+    return ''.join(tags.HIDDEN.sub('', t).split())
+
+
 def build(jp, mod, writes):
     """-> (membody, memfs, patch.build report) with the rows written in.
 
@@ -647,6 +709,27 @@ def main():
         changed = [x for x in report if x.get('key')]
         print('khoa tu dien: %d khoa ghi theo tieu de; %d dong sheet khac tieu de (xem --report)' % (
             len(keys), len(changed)))
+    taken = set((s, i) for s, w in writes.items() for i in w)
+    names, name_skips, name_unknown = speakers(rows, jp_strs, fmap, seen, taken)
+    if names:
+        inv = dict((v, k) for k, v in fmap.items())
+        decode = lambda s: ''.join(inv.get(c, c) for c in s)
+        shown = collections.Counter()
+        for s, w in names.items():
+            for i, t in w.items():
+                writes[s][i] = t
+                if s in mod_strs and i < len(mod_strs[s]) and mod_strs[s][i] != t:
+                    shown[(decode(mod_strs[s][i]), decode(t))] += 1
+        print('ten nguoi noi (speaker_vi): ghi %d chuoi, %d khac ban mod; bo qua: jp khong khop %d, chua dich %d, '
+              'con sot chu Nhat %d, trung ten khac %d' % (
+                  sum(len(w) for w in names.values()), sum(shown.values()),
+                  *(sum(1 for _, y in name_skips if y == z)
+                    for z in ('jp-mismatch', 'untranslated', 'japanese', 'duplicate'))))
+        for (old, new), n in shown.most_common():
+            print('  %s -> %s (%d chuoi)' % (old, new, n))
+        if name_unknown:
+            print('ten nguoi noi - font chua co: %s' % ', '.join(
+                'U+%04X x%d' % (ord(ch), n) for ch, n in name_unknown.most_common()))
     why = collections.Counter(x['why'] for x in report if x['action'] == 'skip')
     print('ghi %d chuoi vao %d script; bo qua: jp khong khop %d, chua dich %d, con sot chu Nhat %d, '
           'trung cau dich khac %d, trong %d' % (

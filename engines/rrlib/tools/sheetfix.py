@@ -57,9 +57,15 @@ def read_sheet(path):
             if r[ix['jp_text']] is None or r[ix['const_index']] is None:
                 continue
             g = lambda k: r[ix[k]] if k in ix else None
+            # the speaker's name strip is its own string (speaker_const_index) with its own
+            # speaker_vi cell: sjp / svi / sci, None where the row has no speaker
+            sci = g('speaker_const_index')
             rows.append(dict(tab=name, row=rn, rid=g('record_id'), cmd=g('command'), script=g('script'),
                              ci=int(float(g('const_index'))), jp=str(g('jp_text')),
-                             vi=None if g('vi_text') is None else str(g('vi_text'))))
+                             vi=None if g('vi_text') is None else str(g('vi_text')),
+                             sci=None if sci in (None, '') else int(float(sci)),
+                             sjp=None if g('speaker_jp') is None else str(g('speaker_jp')),
+                             svi=None if g('speaker_vi') is None else str(g('speaker_vi'))))
     return rows
 
 

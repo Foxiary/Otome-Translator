@@ -941,9 +941,21 @@ gives those codes to Vietnamese letters; the gasp `っ` is kept on purpose and
 drawn, the patch has it in 228 strings) or a kanji outside brackets (a kanji
 in brackets is a gloss, `tộc Hoa (嬅)`, and no letter sits on a kanji code -
 `exetext.japanese_left`, shared by both tools), and a second row for a string with
-another translation (first row wins). The sheet has no rows for speaker
-names and choices - 1 196 translated strings in the 02/10 patch - so a build
-needs the mod as its base, never JP alone.
+another translation (first row wins). The sheet has no rows for choices, and
+none for a speaker whose speaker_vi is empty, so a build needs the mod as its
+base, never JP alone.
+
+**Speaker names** are the 1 196 strings a NameMess call pushes as its first
+argument; the row carries it as speaker_jp / speaker_vi / speaker_const_index.
+Until 2026-11-23 applysheet never wrote them: the 02/10 patch's names stayed
+whatever the sheet said (user's screenshot: the strip read "Nam tử đùa chim"
+after the sheet had "Nam tử tao nhã"). `speakers()` now writes each speaker_vi
+(normalized and encoded like a line, one string per script + index, first row
+wins) when speaker_jp is the game's string; `${FirstName}` and ？？？ read the
+same in both and are left. The 4 xlsx of 22-23/11 differed from the mod in 29
+strings of 20 names (Đương chủ -> Gia chủ, Trân Hi Thị -> chợ Trân Hi, Quỳnh ->
+Huỳnh Nhãn, Đệ ngũ Vương phi -> Ngũ Vương phi ...). A speaker string that a
+line also writes keeps the line's text.
 
 ### Pasted CSV rows
 
