@@ -18,8 +18,8 @@ Without --apply it builds, verifies and reports, and writes nothing.
 
 A row is matched to the game by script + const_index (the KUV string index);
 its jp_text only confirms the match, with dashes (―, —) left out and 《》
-read as ": a find-and-replace on the whole sheet once took ―― out of
-jp_text and once turned 《》 into ".
+read as " and the full-width （） as ASCII (): a find-and-replace on the whole
+sheet once took ―― out of jp_text, once turned 《》 into " and once （） into ().
 
 A cell becomes game text the way the VI builder made it, which reproduces
 93.6% of the 02/10 strings byte for byte where their text is still the
@@ -138,8 +138,13 @@ SHARE = 0.8       # a letter's code must cover this much of its sightings
 # the whole sheet once took ―― out of jp_text, and once turned 《》 into ".
 DASHES = dict.fromkeys(map(ord, '―—'), None)
 BOOKS = dict.fromkeys(map(ord, '《》"'), None)
+# A sheet-wide replace turned the full-width （ ） of jp_text into ASCII ( )
+# (2026-11-29): 1230 thought lines (the ones JP opens with （) then matched no
+# game string and kept the mod's old text. Both read the same here.
+PARENS = {0xff08: ord('('), 0xff09: ord(')')}
 LOOSE = dict(DASHES)
 LOOSE.update(BOOKS)
+LOOSE.update(PARENS)
 
 
 def loose_kinds(game, cell):
@@ -163,6 +168,8 @@ def loose_kinds(game, cell):
         kinds.append('dashes')
     if chars & set('《》"'):
         kinds.append('brackets')
+    if chars & set('（）()'):
+        kinds.append('parens')
     return kinds or None
 
 
@@ -614,6 +621,8 @@ TAG_FIXED = {'dashes': 'jp_text thiếu/thừa dấu ―― so với game (thay 
                        'nên trả lại jp_text trong sheet',
              'brackets': 'jp_text đổi 《》 thành " (thay thế trên cả sheet?): đã khớp theo vị trí - '
                          'nên trả lại jp_text trong sheet',
+             'parens': 'jp_text đổi （） thành () (thay thế trên cả sheet?): đã khớp theo vị trí - '
+                       'nên trả lại jp_text trong sheet',
              'broken': 'Tag #P hỏng (dấu phẩy bị dời ra ngoài, kiểu "#P(1110220),"): đã trả lại tag của câu JP - '
                        'nên sửa ô trong sheet',
              'offscreen': 'Tag #P đặt câu ra ngoài màn hình (JP làm vậy vì chữ đã vẽ sẵn trên ảnh): đã bỏ tag để câu '
@@ -821,6 +830,8 @@ def main():
         print('jp_text khac game chi o dau ――: %d dong, da khop theo vi tri (xem --report)' % fixed['dashes'])
     if fixed['brackets']:
         print('jp_text doi 《》 thanh ": %d dong, da khop theo vi tri (xem --report)' % fixed['brackets'])
+    if fixed['parens']:
+        print('jp_text doi （） thanh (): %d dong, da khop theo vi tri (xem --report)' % fixed['parens'])
     print('tag: ghi nhu sheet, tru %d #P dua cau ra ngoai man hinh (da bo) va %d #P hong (da tra tag JP) - '
           'xem --report; kiem tag bang audit.py (Kiem tra ban patch)' % (fixed['offscreen'], fixed['broken']))
 

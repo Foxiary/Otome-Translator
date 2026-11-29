@@ -433,6 +433,15 @@ class ApplySheetTest(unittest.TestCase):
         self.assertEqual([(x.get('why') or x['action'], x.get('fixed')) for x in rep],
                          [('write', ['dashes']), ('jp-mismatch', None)])
 
+    def test_ascii_parentheses_in_jp_text_still_match(self):
+        js = {'A.tat': ['', '（忌族……）', '（忌族……）']}
+        rows = [sheet_row(2, 1, '(忌族……)', 'Tộc Kỵ...'),
+                sheet_row(3, 2, '(忌者……)', 'Lệch.')]                     # 族 -> 者: another line
+        writes, rep = applysheet.plan(rows, js, {}, set('ộ'))
+        self.assertEqual(writes['A.tat'], {1: 'Tộc Kỵ...'})
+        self.assertEqual([(x.get('why') or x['action'], x.get('fixed')) for x in rep],
+                         [('write', ['parens']), ('jp-mismatch', None)])
+
     def test_book_title_marks_turned_into_quotes_still_match(self):
         js = {'A.tat': ['', '「生きる《月下ノ国》だ」', '「生きる《月下ノ国》よ」']}
         rows = [sheet_row(2, 1, '「生きる"月下ノ国"だ」', 'X'),
