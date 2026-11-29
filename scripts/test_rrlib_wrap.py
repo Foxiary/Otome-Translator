@@ -207,5 +207,44 @@ class ApplySheetFitTest(unittest.TestCase):
         self.assertIn('standard.font.memfs', str(e.exception))
 
 
+class SeparateTest(unittest.TestCase):
+    """#P blocks on one row must not run into each other (separate)."""
+
+    def setUp(self):
+        self.face = overflow.Face('standard', letters(10))
+
+    def test_right_block_moves_past_the_left_one(self):
+        left = ' '.join(['abcdef'] * 8)                  # 8*60 + 7*5 = 515 px, 541 on screen
+        t = '#P(300,320)' + left + '\n#P(500,320)' + ' '.join(['xy'] * 5)
+        out, moved = overflow.separate(t, [self.face])
+        self.assertEqual(moved, [('x', 500, 320, 850)])
+        self.assertEqual(out, '#P(300,320)' + left + '\n#P(850,320)' + ' '.join(['xy'] * 5))
+
+    def test_left_block_is_refilled_when_the_right_one_cannot_move(self):
+        left = ' '.join(['abcdef'] * 8)
+        right = ' '.join(['wxyz'] * 90)                  # too wide to sit anywhere further right
+        t = '#P(300,320)' + left + '\n#P(700,320)' + right
+        out, moved = overflow.separate(t, [self.face])
+        self.assertEqual([m[0] for m in moved], ['wrap'])
+        self.assertEqual(out.split('\n')[-1], '#P(700,320)' + right)
+        first = out.split('\n#P(700')[0].split('\n')
+        self.assertEqual(len(first), 2)
+        self.assertTrue(first[0].startswith('#P(300,320)'))
+        self.assertTrue(all(overflow.line_width(l, [self.face], 'Naya') * overflow.STORY_SCALE <= 700 - 8 - 300 for l in first))
+
+    def test_translator_coordinates_are_kept(self):
+        left = ' '.join(['abcdef'] * 8)
+        t = '#P(300,320)' + left + '\n#P(500,320)' + ' '.join(['xy'] * 5)
+        jp = '#P(300,320)あ\n#P(900,320)い'                 # (500,320) is the translator's
+        self.assertEqual(overflow.separate(t, [self.face], jp=jp), (t, [('kept', 300, 320, 500)]))
+        jp = '#P(300,320)あ\n#P(500,320)い'
+        self.assertEqual(overflow.separate(t, [self.face], jp=jp)[1], [('x', 500, 320, 850)])
+
+    def test_blocks_on_other_rows_and_clear_ones_are_left_alone(self):
+        for t in ('#P(300,320)' + ' '.join(['abcdef'] * 8) + '\n#P(500,400)xy',
+                  '#P(300,320)abc\n#P(900,320)xy', 'plain\n#P(300,320)abc'):
+            self.assertEqual(overflow.separate(t, [self.face]), (t, []))
+
+
 if __name__ == '__main__':
     unittest.main()

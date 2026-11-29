@@ -46,6 +46,7 @@ position and no #T). --map decodes the text for reading. Nothing is changed.
 import argparse
 import csv
 import os
+import math
 import re
 import struct
 import sys
@@ -418,6 +419,94 @@ def fit_wrap(text, faces, name='Naya', chars=None, max_rows=None):
                 added -= size(done[i]) - size(one)
                 done[i], merged = one, merged + 1
     return '\n'.join(l for ls in done for l in ls), added, merged
+
+
+SAME_ROW = 30      # px: #P blocks this close in y are on one row
+
+
+def separate(text, faces, name='Naya', gap=8, jp=None):
+    """Blocks placed side by side by #P must not run into each other.
+
+    The game draws a #P block from its x and never stops it at the next
+    block: JP puts two clauses on one row (#P(300,320) ... #P(900,320)), and a
+    Vietnamese first clause that is wider than the 600 px between them is
+    drawn over the second (EV05_0006_01 #156, 2026-11-29). The backlog drops
+    the tags, so it never shows the clash.
+
+    For every pair of blocks whose rows overlap, the left one's right edge
+    (widest line x STORY_SCALE) plus gap (about a space: the widest of the four fonts is measured, the others
+    only get wider gaps) must stay left of the right one's x.
+    Only blocks that start on the same row (y within SAME_ROW) are compared:
+    a block below another is the line-under-it question fit_wrap's report
+    already raises. A clash is mended by moving the right block's x to the edge, when its own
+    widest line still ends before tags.RIGHT; else the left block is refilled
+    at the room it has (the window of a #T line is left alone).
+    jp: the string's Japanese text. A block whose #P(x,y) is not one of JP's
+    was placed by the translator and is never touched, nor is the block it
+    clashes with: the pair is only reported ('kept').
+    -> (text, [(what, x, y, detail)]): what is 'x' (moved: detail = new x),
+    'wrap' (the left block refilled), 'left' (no way out: the clash stays)
+    or 'kept' (a translator's #P: the clash stays)."""
+    lines = text.split('\n')
+    blocks_ = []
+    for i, l in enumerate(lines):
+        m = tags.P.match(l.strip())
+        if m:
+            blocks_.append(dict(x=int(m.group(1)), y=int(m.group(2)), at=[i]))
+        elif blocks_ and l.strip():
+            blocks_[-1]['at'].append(i)
+    if len(blocks_) < 2:
+        return text, []
+    ours = set((int(x), int(y)) for x, y in tags.P.findall(jp)) if jp is not None else None
+    for b in blocks_:
+        b['own'] = ours is None or (b['x'], b['y']) in ours
+    width = lambda l: line_width(l, faces, name)
+    top = lambda b: b['y']
+    wide = lambda b: max(width(lines[i]) for i in b['at']) * STORY_SCALE
+    rows_ = lambda b: len([i for i in b['at'] if lines[i].strip()])
+    touch = lambda a, b: abs(a['y'] - b['y']) < SAME_ROW
+    done, stuck = [], set()
+    for _ in range(4 * len(blocks_)):
+        changed = False
+        for a in blocks_:
+            for b in blocks_:
+                if a is b or b['x'] <= a['x'] or not touch(a, b) or (id(a), id(b)) in stuck:
+                    continue
+                edge = a['x'] + wide(a)
+                if edge + gap <= b['x']:
+                    continue
+                if not (a['own'] and b['own']):
+                    stuck.add((id(a), id(b))); done.append(('kept', a['x'], a['y'], b['x']))
+                    continue
+                new_x = int(math.ceil((edge + gap) / 5.0)) * 5
+                if new_x + wide(b) <= tags.RIGHT:
+                    first = b['at'][0]
+                    lines[first] = tags.P.sub('#P(%d,%d)' % (new_x, b['y']), lines[first], count=1)
+                    done.append(('x', b['x'], b['y'], new_x))
+                    b['x'] = new_x
+                    changed = True
+                    continue
+                head = tags.P.match(lines[a['at'][0]].strip())
+                body = [lines[a['at'][0]].strip()[head.end():]] + [lines[i] for i in a['at'][1:]]
+                if any(T_TAG.search(l) or tags.P.search(l) for l in body):
+                    stuck.add((id(a), id(b))); done.append(('left', a['x'], a['y'], b['x']))
+                    continue
+                room = (b['x'] - gap - a['x']) / STORY_SCALE
+                new = wrap_words(body, room, width)
+                if not new or max(width(l) for l in new) > room or len(new) > rows_(a) + 1:
+                    stuck.add((id(a), id(b))); done.append(('left', a['x'], a['y'], b['x']))
+                    continue
+                new[0] = head.group(0) + new[0]
+                first, count = a['at'][0], len(a['at'])
+                lines[first:first + count] = new
+                shift = len(new) - count
+                for c in blocks_:
+                    c['at'] = [i + shift if i > first else i for i in c['at']] if c is not a else list(range(first, first + len(new)))
+                done.append(('wrap', a['x'], a['y'], len(new)))
+                changed = True
+        if not changed:
+            break
+    return '\n'.join(lines), done
 
 
 def story_faces(folder):

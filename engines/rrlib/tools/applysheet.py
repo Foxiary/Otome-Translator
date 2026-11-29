@@ -426,6 +426,7 @@ def plan(rows, jp_strs, fmap, seen, keys=None, faces=None, chars=0, max_lines=ov
     def render(cell, text, jstr):
         enc, unknown = encode(text, fmap, seen)
         fit = refit = merged = 0
+        moved = []
         if faces:
             # encoding is one code per character and keeps spaces and tags, so wrapping the
             # encoded text breaks where builder_wrap would, and the font's advances measure it
@@ -434,7 +435,9 @@ def plan(rows, jp_strs, fmap, seen, keys=None, faces=None, chars=0, max_lines=ov
             if not jstr.endswith('\n'):
                 fitted = fitted.rstrip('\n')
             refit, enc = fitted != enc, fitted
-        return enc, unknown, fit, refit, merged
+            enc, moved = overflow.separate(enc, faces, jp=jstr)
+            refit = refit or bool(moved)
+        return enc, unknown, fit, refit, merged, moved
     for r in rows:
         js = jp_strs.get(r['script'])
         ci = r['ci']
@@ -474,8 +477,8 @@ def plan(rows, jp_strs, fmap, seen, keys=None, faces=None, chars=0, max_lines=ov
                     add(action='skip', why='duplicate', other=first[k])
                 else:
                     # the game shares this string between calls; this row's text goes to a string of its own
-                    enc, unknown, fit, refit, merged = render(cell, text, js[ci])
-                    add(action='write', unknown=unknown, fit=fit, refit=refit, merged=merged, other=first[k], split=True, enc=enc)
+                    enc, unknown, fit, refit, merged, moved = render(cell, text, js[ci])
+                    add(action='write', unknown=unknown, fit=fit, refit=refit, merged=merged, moved=moved, other=first[k], split=True, enc=enc)
             elif csv_fix:
                 add(action='skip', why='same', other=first[k])    # still a cell to clean in the sheet
             continue
@@ -485,11 +488,11 @@ def plan(rows, jp_strs, fmap, seen, keys=None, faces=None, chars=0, max_lines=ov
             add(action='skip', why='untranslated'); continue
         if left:
             add(action='skip', why='japanese', chars=''.join(left)); continue
-        enc, unknown, fit, refit, merged = render(cell, text, js[ci])
+        enc, unknown, fit, refit, merged, moved = render(cell, text, js[ci])
         first[k], written[k] = r, text
         writes[r['script']][ci] = enc
         many = overflow.rows(enc) if faces and max_lines and overflow.rows(enc) > max_lines else 0
-        add(action='write', unknown=unknown, fit=fit, refit=refit, merged=merged, rows=many)
+        add(action='write', unknown=unknown, fit=fit, refit=refit, merged=merged, moved=moved, rows=many)
     return writes, report
 
 
@@ -626,6 +629,10 @@ SPLIT_NOTE = ('Cùng một câu game với tab %s dòng %s nhưng dịch khác: 
 FIT_P = '; câu có #P: xem câu nằm ngay dưới có bị đè không'
 MERGE_NOTE = ('Đã nối các dòng xuống hàng trong ô thành một đoạn để câu còn tối đa 3 dòng (backlog chỉ chứa 3) '
               '- nên sửa ô trong sheet')
+MOVED_NOTE = {'x': '#P(%d,%d) chạm câu #P bên phải (cùng hàng; game không tự ngắt tại x của tag): đã dời x sang %d',
+              'wrap': '#P(%d,%d) rộng hơn chỗ trống tới câu #P bên phải (cùng hàng): đã ngắt lại thành %d dòng',
+              'kept': '#P(%d,%d) và #P ở x=%d cùng hàng, còn chạm nhau, nhưng tọa độ khác bản JP (người dịch chỉnh): giữ nguyên',
+              'left': '#P(%d,%d) đè lên câu #P ở x=%d mà không dời hay ngắt được: nên rút gọn câu hoặc sửa tọa độ trong ô'}
 ROWS_NOTE = 'Câu vẫn có %d dòng, backlog chỉ chứa 3: nên rút gọn câu hoặc bớt xuống dòng trong ô'
 CLEANED_SHORT = {'row': 'dong CSV', 'columns': 'cot trong cuoi o', 'comma': 'dau phay dau o', 'name': 'ten nguoi noi dau o'}
 
@@ -660,6 +667,8 @@ def write_report(path, report):
                     notes.append(SPLIT_NOTE % (x['other']['tab'], x['other']['row']))
                 if x.get('merged'):
                     notes.append(MERGE_NOTE)
+                for what, mx, my, detail in x.get('moved', ()):
+                    notes.append(MOVED_NOTE[what] % (mx, my, detail))
                 if x.get('rows'):
                     notes.append(ROWS_NOTE % x['rows'])
             if x['action'] == 'write' and not notes:
@@ -791,6 +800,10 @@ def main():
                   len(refit), sum(1 for x in refit if x['fit'] < 0), len(grown),
                   sum(1 for x in grown if tags.P.search(x['r']['vi'] or '')), a.max_lines or overflow.LOG_LINES,
                   sum(1 for x in refit if x['merged'])))
+    moved = collections.Counter(m[0] for x in report for m in x.get('moved', ()))
+    if moved:
+        print('#P cung hang chan nhau: doi x %d, ngat lai %d, khong sua duoc %d, giu toa do nguoi dich %d - xem --report' % (
+            moved['x'], moved['wrap'], moved['left'], moved['kept']))
     if faces and a.max_lines:
         print('con qua %d dong (backlog chi chua %d): %d chuoi - nen sua ban dich, xem --report' % (
             a.max_lines, a.max_lines, sum(1 for x in report if x.get('rows'))))

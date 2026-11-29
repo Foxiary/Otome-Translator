@@ -801,6 +801,9 @@ def japanese_left(text):
 # The same find-and-replace that hit the scripts turned 《》 into ".
 QUOTES = dict.fromkeys(map(ord, '\'"'), None)
 BOOKS = dict.fromkeys(map(ord, '《》"'), None)
+# A sheet-wide replace once turned the full-width （） of 17 glossary
+# descriptions into ASCII ( ) (2026-11-29), so they compare alike.
+PARENS = {0xff08: ord('('), 0xff09: ord(')')}
 
 
 def same_jp(cell, jp):
@@ -810,7 +813,9 @@ def same_jp(cell, jp):
     j = jp.strip()
     if t == j or t.translate(QUOTES).strip() == j.translate(QUOTES).strip():
         return True
-    return t.translate(BOOKS) == j.translate(BOOKS)
+    if t.translate(BOOKS) == j.translate(BOOKS):
+        return True
+    return t.translate(PARENS) == j.translate(PARENS)
 
 
 def symbol_table(s):
