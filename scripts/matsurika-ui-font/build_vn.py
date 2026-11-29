@@ -114,7 +114,7 @@ def build_glyph(ch):
             cv.dot(cx, 57.0, 2.6)
     if marks == ['bar']:
         if base == 'd':
-            cv.stroke([(right-9.5, 28.4), (right+1.8, 27.2)])
+            cv.stroke([(right-11.5, 29.4), (right-0.2, 28.4)], 2.8)
         else:
             cv.stroke([(left-3.8, 38), (left+9, 38)])
     big = Image.fromarray(a).resize((W*UP, H*UP), Image.BICUBIC)
