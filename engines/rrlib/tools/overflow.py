@@ -424,7 +424,7 @@ def fit_wrap(text, faces, name='Naya', chars=None, max_rows=None):
 SAME_ROW = 30      # px: #P blocks this close in y are on one row
 
 
-def separate(text, faces, name='Naya', gap=8, jp=None):
+def separate(text, faces, name='Naya', gap=0, jp=None):
     """Blocks placed side by side by #P must not run into each other.
 
     The game draws a #P block from its x and never stops it at the next
@@ -434,8 +434,8 @@ def separate(text, faces, name='Naya', gap=8, jp=None):
     the tags, so it never shows the clash.
 
     For every pair of blocks whose rows overlap, the left one's right edge
-    (widest line x STORY_SCALE) plus gap (about a space: the widest of the four fonts is measured, the others
-    only get wider gaps) must stay left of the right one's x.
+    (widest line x STORY_SCALE) plus gap (0: the widest of the four fonts is measured, which already leaves
+    about a space in the one the screenshot of 2026-11-29 shows) must stay left of the right one's x.
     Only blocks that start on the same row (y within SAME_ROW) are compared:
     a block below another is the line-under-it question fit_wrap's report
     already raises. A clash is mended by moving the right block's x to the edge, when its own

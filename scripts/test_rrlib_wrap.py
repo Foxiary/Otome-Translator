@@ -217,8 +217,8 @@ class SeparateTest(unittest.TestCase):
         left = ' '.join(['abcdef'] * 8)                  # 8*60 + 7*5 = 515 px, 541 on screen
         t = '#P(300,320)' + left + '\n#P(500,320)' + ' '.join(['xy'] * 5)
         out, moved = overflow.separate(t, [self.face])
-        self.assertEqual(moved, [('x', 500, 320, 850)])
-        self.assertEqual(out, '#P(300,320)' + left + '\n#P(850,320)' + ' '.join(['xy'] * 5))
+        self.assertEqual(moved, [('x', 500, 320, 845)])
+        self.assertEqual(out, '#P(300,320)' + left + '\n#P(845,320)' + ' '.join(['xy'] * 5))
 
     def test_left_block_is_refilled_when_the_right_one_cannot_move(self):
         left = ' '.join(['abcdef'] * 8)
@@ -230,7 +230,7 @@ class SeparateTest(unittest.TestCase):
         first = out.split('\n#P(700')[0].split('\n')
         self.assertEqual(len(first), 2)
         self.assertTrue(first[0].startswith('#P(300,320)'))
-        self.assertTrue(all(overflow.line_width(l, [self.face], 'Naya') * overflow.STORY_SCALE <= 700 - 8 - 300 for l in first))
+        self.assertTrue(all(overflow.line_width(l, [self.face], 'Naya') * overflow.STORY_SCALE <= 700 - 300 for l in first))
 
     def test_translator_coordinates_are_kept(self):
         left = ' '.join(['abcdef'] * 8)
@@ -238,7 +238,7 @@ class SeparateTest(unittest.TestCase):
         jp = '#P(300,320)あ\n#P(900,320)い'                 # (500,320) is the translator's
         self.assertEqual(overflow.separate(t, [self.face], jp=jp), (t, [('kept', 300, 320, 500)]))
         jp = '#P(300,320)あ\n#P(500,320)い'
-        self.assertEqual(overflow.separate(t, [self.face], jp=jp)[1], [('x', 500, 320, 850)])
+        self.assertEqual(overflow.separate(t, [self.face], jp=jp)[1], [('x', 500, 320, 845)])
 
     def test_blocks_on_other_rows_and_clear_ones_are_left_alone(self):
         for t in ('#P(300,320)' + ' '.join(['abcdef'] * 8) + '\n#P(500,400)xy',
