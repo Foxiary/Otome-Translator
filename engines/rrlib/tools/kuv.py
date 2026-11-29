@@ -60,12 +60,21 @@ def length_ok(d):
     return h[18] + h[19] == len(d)
 
 
-def build(d, strs):
-    """d with its strings replaced by strs (same count). Code is copied as is."""
+def build(d, strs, repoint=None):
+    """d with its strings replaced by strs. Code is copied as is.
+
+    strs may be longer than the script's own table (splitstr: a line the JP
+    script shares between several calls gets a string of its own): the table
+    grows, every section after it moves up with it, and repoint {code
+    position of a push (see push_args): new string index} aims those pushes at
+    the new strings. Sections 11-15 hold code-relative values only, so moving
+    them is safe."""
     h, old, used = parse(d)
-    if len(strs) != len(old):
-        raise ValueError('need %d strings, got %d' % (len(old), len(strs)))
     n, tab, pool = h[4], h[10], h[16]
+    if len(strs) < n:
+        raise ValueError('need at least %d strings, got %d' % (n, len(strs)))
+    grow = 8 * (len(strs) - n)
+    tab_end = tab + 8 * n
     pad_after_pool = h[17] - (pool + used)
     section = d[h[17]:h[18]]
     body = bytearray(); table = bytearray()
@@ -73,23 +82,50 @@ def build(d, strs):
         b = s.encode('utf-16le')
         table += struct.pack('<2I', len(body), len(b))
         body += b + b'\0\0'
-    out = bytearray(d[:pool])
-    out[tab:tab + 8 * n] = table
+    out = bytearray(d[:tab]) + table + d[tab_end:pool]
     out += body + b'\0' * pad_after_pool + section
-    c = code(d)
+    c = bytearray(code(d))
+    for pos, idx in (repoint or {}).items():
+        if c[pos] != 0x0e:
+            raise ValueError('code position %d is not a push' % pos)
+        c[pos + 1:pos + 5] = struct.pack('>I', idx)
     nh = h[:]
-    nh[17] = pool + len(body) + pad_after_pool
+    nh[4] = len(strs)
+    for i in range(11, 17):
+        if h[i] >= tab_end:
+            nh[i] = h[i] + grow
+    nh[17] = nh[16] + len(body) + pad_after_pool
     nh[18] = nh[17] + len(section)
     nh[19] = len(c)
     struct.pack_into('<20I', out, 0, *nh)
     return bytes(out + c)
 
 
-def calls(d):
-    """[(function name, [arg string indices], code offset)] in code order.
+def same_code(jp, vi):
+    """True if the code of vi is the code of jp, except for pushes of a string
+    index that jp's table does not have (the strings build() appended)."""
+    a, b = code(jp), code(vi)
+    if len(a) != len(b):
+        return False
+    njp = parse(jp)[0][4]
+    covered = -1
+    for i in (i for i in range(len(a)) if a[i] != b[i]):
+        if i <= covered:
+            continue
+        for s in range(max(0, i - 4), i):       # i inside the operand of the push at s
+            if a[s] == 0x0e == b[s] and struct.unpack('>I', b[s + 1:s + 5])[0] >= njp:
+                covered = s + 4
+                break
+        else:
+            return False
+    return True
 
-    Reads only the push/call pattern; other opcodes are stepped over a byte at
-    a time, which is enough to see which message calls follow which."""
+
+def push_args(d):
+    """[(function name, [(string index, code position of its push)], code offset of the call)].
+
+    calls() without the positions; the push of the last argument is what
+    build(repoint=...) changes."""
     h, strs, _ = parse(d)
     c = code(d)
     out = []; stack = []; i = 0
@@ -97,14 +133,23 @@ def calls(d):
         if c[i] == 0x0e and i + 5 <= len(c):
             v = struct.unpack('>I', c[i + 1:i + 5])[0]
             if v < len(strs):
-                stack.append(v); i += 5; continue
+                stack.append((v, i)); i += 5; continue
         if c[i:i + 2] == b'\x2b\x2c' and i + 4 <= len(c):
             argc = c[i + 2]
             if stack:
-                out.append((strs[stack[-1]], stack[-1 - argc:-1] if argc else [], i))
+                args = stack[-1 - argc:-1] if argc else []
+                out.append((strs[stack[-1][0]], args, i))
             stack = []; i += 4; continue
         i += 1
     return out
+
+
+def calls(d):
+    """[(function name, [arg string indices], code offset)] in code order.
+
+    Reads only the push/call pattern; other opcodes are stepped over a byte at
+    a time, which is enough to see which message calls follow which."""
+    return [(f, [v for v, _ in args], off) for f, args, off in push_args(d)]
 
 
 def main():

@@ -422,6 +422,19 @@ def plan(rows, jp_strs, fmap, seen, keys=None, faces=None, chars=0, max_lines=ov
     keys = keys or {}
     flat = lambda t: ''.join(tags.HIDDEN.sub('', t).split())
     writes =collections.defaultdict(dict); report = []; first = {}; written = {}
+
+    def render(cell, text, jstr):
+        enc, unknown = encode(text, fmap, seen)
+        fit = refit = merged = 0
+        if faces:
+            # encoding is one code per character and keeps spaces and tags, so wrapping the
+            # encoded text breaks where builder_wrap would, and the font's advances measure it
+            fitted, fit, merged = overflow.fit_wrap(encode(normalize(cell), fmap, seen)[0], faces,
+                                                    chars=chars, max_rows=max_lines)
+            if not jstr.endswith('\n'):
+                fitted = fitted.rstrip('\n')
+            refit, enc = fitted != enc, fitted
+        return enc, unknown, fit, refit, merged
     for r in rows:
         js = jp_strs.get(r['script'])
         ci = r['ci']
@@ -456,7 +469,13 @@ def plan(rows, jp_strs, fmap, seen, keys=None, faces=None, chars=0, max_lines=ov
             text = text.rstrip('\n')          # a trailing break only where JP has one
         if k in first:
             if written[k] != text:
-                add(action='skip', why='duplicate', other=first[k])
+                left = exetext.japanese_left(tags.HIDDEN.sub('', text))
+                if left or flat(text) == flat(js[ci].translate(DROP)):
+                    add(action='skip', why='duplicate', other=first[k])
+                else:
+                    # the game shares this string between calls; this row's text goes to a string of its own
+                    enc, unknown, fit, refit, merged = render(cell, text, js[ci])
+                    add(action='write', unknown=unknown, fit=fit, refit=refit, merged=merged, other=first[k], split=True, enc=enc)
             elif csv_fix:
                 add(action='skip', why='same', other=first[k])    # still a cell to clean in the sheet
             continue
@@ -466,16 +485,7 @@ def plan(rows, jp_strs, fmap, seen, keys=None, faces=None, chars=0, max_lines=ov
             add(action='skip', why='untranslated'); continue
         if left:
             add(action='skip', why='japanese', chars=''.join(left)); continue
-        enc, unknown = encode(text, fmap, seen)
-        fit = refit = merged = 0
-        if faces:
-            # encoding is one code per character and keeps spaces and tags, so wrapping the
-            # encoded text breaks where builder_wrap would, and the font's advances measure it
-            fitted, fit, merged = overflow.fit_wrap(encode(normalize(cell), fmap, seen)[0], faces,
-                                                    chars=chars, max_rows=max_lines)
-            if not js[ci].endswith('\n'):
-                fitted = fitted.rstrip('\n')
-            refit, enc = fitted != enc, fitted
+        enc, unknown, fit, refit, merged = render(cell, text, js[ci])
         first[k], written[k] = r, text
         writes[r['script']][ci] = enc
         many = overflow.rows(enc) if faces and max_lines and overflow.rows(enc) > max_lines else 0
@@ -538,7 +548,36 @@ def flat_text(t):
     return ''.join(tags.HIDDEN.sub('', t).split())
 
 
-def build(jp, mod, writes):
+def split_positions(rows, report, jp):
+    """-> ({script: [(code position of a push, text)]}, [report entries that could not be split]).
+
+    A row the plan marked `split` shares its game string with other calls and has
+    a translation of its own. The k-th row of the tab with that string is the
+    k-th message call that pushes it (the tab lists calls in code order), so the
+    push to repoint is found by counting; when the counts differ the row stays
+    skipped."""
+    raws = dict((kuv.name(jp.raw(p)), jp.raw(p)) for p in jp.entries)
+    same = collections.defaultdict(list)
+    for r in rows:
+        same[(r['script'], r['ci'])].append(r)
+    extras = collections.defaultdict(list); failed = []
+    for x in report:
+        if not x.get('split'):
+            continue
+        r = x['r']
+        group = sorted(same[(r['script'], r['ci'])], key=lambda o: o['row'])
+        raw = raws.get(r['script'])
+        fn = set(o['cmd'] for o in group)
+        pushes = [] if raw is None else [args[-1][1] for f, args, _ in kuv.push_args(raw)
+                                         if f in fn and args and args[-1][0] == r['ci']]
+        if len(pushes) != len(group):
+            x['action'] = 'skip'; x['why'] = 'split-count'; x['counts'] = (len(group), len(pushes))
+            failed.append(x); continue
+        extras[r['script']].append((pushes[group.index(r)], x['enc']))
+    return extras, failed
+
+
+def build(jp, mod, writes, extras=None):
     """-> (membody, memfs, patch.build report) with the rows written in.
 
     Strings go in as planned (plan's fix_tags already took the off-screen
@@ -550,6 +589,9 @@ def build(jp, mod, writes):
         for i, t in writes[nm].items():
             strs[i] = t
         return strs
+    def edit(nm, strs, _edit=edit):
+        strs = _edit(nm, strs)
+        return (strs, extras[nm]) if extras and nm in extras else strs
     return patch.build(jp, mod, restore=False, untag_offscreen=False, edit=edit)
 
 
@@ -559,6 +601,7 @@ WHY = {'no-script': 'Không có script này trong game',
        'untranslated': 'vi_text vẫn là câu JP (chưa dịch) - giữ chuỗi của bản mod',
        'japanese': 'vi_text còn sót chữ Nhật (%s): font dùng các ô đó cho chữ Việt nên sẽ hiện sai - giữ chuỗi của bản mod',
        'duplicate': 'Cùng một câu game với tab %s dòng %s nhưng dịch khác - chỉ dùng được dòng kia',
+       'split-count': 'Cùng một câu game với dòng khác nhưng dịch khác, và không tách được: tab có %d dòng, script có %d lần gọi câu này',
        'same': 'Cùng một câu game và cùng bản dịch với tab %s dòng %s - đã ghi ở dòng kia'}
 CLEANED = {'row': 'Ô là cả một dòng CSV dán vào (JP,%sVI): chỉ lấy phần VI - nên sửa ô trong sheet',
            'columns': 'Ô thừa các cột trống ",,,,," ở cuối: đã bỏ - nên sửa ô trong sheet',
@@ -578,6 +621,8 @@ KEY_JP = ('Khoá từ điển (không hiện ra màn hình): sheet ghi "%s" như
           'exe giữ tiếng Nhật - đã giữ khoá tiếng Nhật để game tìm được mục')
 FIT_NOTE = ('Nhiều hơn %d dòng so với ngắt ở 62 ký tự: có dòng rộng quá khung (khung thoại, mép màn hình '
             'tính từ #P, hoặc backlog) ở font rộng nhất trong mod')
+SPLIT_NOTE = ('Cùng một câu game với tab %s dòng %s nhưng dịch khác: đã tách thành một chuỗi riêng cho dòng này '
+              '(splitstr, đổi dòng gọi trong code)')
 FIT_P = '; câu có #P: xem câu nằm ngay dưới có bị đè không'
 MERGE_NOTE = ('Đã nối các dòng xuống hàng trong ô thành một đoạn để câu còn tối đa 3 dòng (backlog chỉ chứa 3) '
               '- nên sửa ô trong sheet')
@@ -600,7 +645,8 @@ def write_report(path, report):
                                                (speaker,) if k == 'name' else ()))
             if x['action'] == 'skip':
                 other = lambda: (x['other']['tab'], x['other']['row'])
-                args = {'duplicate': other, 'same': other, 'japanese': lambda: (x['chars'],)}
+                args = {'duplicate': other, 'same': other, 'japanese': lambda: (x['chars'],),
+                        'split-count': lambda: x['counts']}
                 notes.append(WHY[x['why']] % args.get(x['why'], tuple)())
             else:
                 if x.get('key'):
@@ -610,6 +656,8 @@ def write_report(path, report):
                     notes.append('Font chưa có chữ %s (%s)' % (ch, 'dùng chữ thường' if how == 'lower' else 'để nguyên'))
                 if x.get('fit', 0) > 0:
                     notes.append(FIT_NOTE % x['fit'] + (FIT_P if tags.P.search(r['vi'] or '') else ''))
+                if x.get('split'):
+                    notes.append(SPLIT_NOTE % (x['other']['tab'], x['other']['row']))
                 if x.get('merged'):
                     notes.append(MERGE_NOTE)
                 if x.get('rows'):
@@ -763,7 +811,11 @@ def main():
     print('tag: ghi nhu sheet, tru %d #P dua cau ra ngoai man hinh (da bo) va %d #P hong (da tra tag JP) - '
           'xem --report; kiem tag bang audit.py (Kiem tra ban patch)' % (fixed['offscreen'], fixed['broken']))
 
-    body, mem, rep = build(jp, mod, writes)
+    extras, failed = split_positions(rows, report, jp)
+    if extras or failed:
+        print('cau trung chuoi voi dong khac nhung dich khac: tach %d chuoi rieng, %d khong tach duoc (xem --report)' % (
+            sum(len(v) for v in extras.values()), len(failed)))
+    body, mem, rep = build(jp, mod, writes, extras)
     print('noi rong u16 -> u32: %s' % (', '.join(rep['widened']) or 'khong'))
     print('membody %d -> %d byte, memfs %d -> %d byte' % (len(mod.body), len(body), len(mod.memfs), len(mem)))
 

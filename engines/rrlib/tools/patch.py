@@ -66,13 +66,27 @@ def build(jp, vi, restore=True, untag_offscreen=True, edit=None):
             rep['repointed'].append((p, vi.entries[p].vals[0], vi.chunks[k].pos))
     new_raw = {}
     for k in sorted(set(use.values())):
-        raw = vi.chunks[k].raw
+        raw = orig = vi.chunks[k].raw
         nm = kuv.name(raw)
         if not nm:
             continue
         _, strs, _ = kuv.parse(raw)
+        repoint = None
+        if nm in jp_by_name:
+            # strings a split (applysheet.plan) appended earlier are rebuilt from the sheet each time:
+            # start again from the JP table and the JP code
+            jraw = jp_by_name[nm]
+            njp = len(kuv.parse(jraw)[1])
+            if len(strs) > njp or not kuv.same_code(jraw, raw) or kuv.code(jraw) != kuv.code(raw):
+                strs = strs[:njp]
+                raw = kuv.build(jraw, strs)
         if edit:
             strs = edit(nm, strs)
+            if isinstance(strs, tuple):
+                strs, extra = strs      # extra: [(code position of a push, text of a string of its own)]
+                strs = list(strs); repoint = {}
+                for pos, text in extra:
+                    strs.append(text); repoint[pos] = len(strs) - 1
         if restore and nm in jp_by_name:
             strs, rows = tags.restore(jp_by_name[nm], strs)
             rep['rows'] += [dict(r, script=nm) for r in rows]
@@ -81,8 +95,8 @@ def build(jp, vi, restore=True, untag_offscreen=True, edit=None):
             rep['stripped'] += [(nm, i) for i in changed]
         if not kuv.length_ok(raw):
             rep['length_fixed'].append(nm)
-        nr = kuv.build(raw, strs)
-        if nr != raw:
+        nr = kuv.build(raw, strs, repoint)
+        if nr != orig:
             new_raw[k] = nr
     body = bytearray(); where = {}
     for k, c in enumerate(vi.chunks):
@@ -128,10 +142,10 @@ def verify(body, mem, jp, redirects, check_tags=True):
         j = jp_by_name.get(nm)
         if j is None:
             continue
-        if kuv.code(raw) != kuv.code(j):
+        if not kuv.same_code(j, raw):
             problems.append('%s: code differs from JP' % nm)
         js, vs = kuv.parse(j)[1], kuv.parse(raw)[1]
-        if len(js) != len(vs):
+        if len(vs) < len(js):
             problems.append('%s: %d strings, JP has %d' % (nm, len(vs), len(js)))
         if check_tags:
             lost += sum(1 for a, b in zip(js, vs) if '#P' in tags.losses(a, b))

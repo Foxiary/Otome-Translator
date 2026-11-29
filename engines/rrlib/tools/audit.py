@@ -52,11 +52,13 @@ def audit(jp, vi):
         j = jp_by_name.get(nm)
         if j is None:
             broken.append('%s: khong co ban JP' % nm); continue
-        if kuv.code(raw) != kuv.code(j):
+        if not kuv.same_code(j, raw):
             broken.append('%s: code khac JP' % nm)
         js, vs = kuv.parse(j)[1], kuv.parse(raw)[1]
-        if len(js) != len(vs):
+        if len(vs) < len(js):
             broken.append('%s: %d chuoi, JP co %d' % (nm, len(vs), len(js))); continue
+        if len(vs) > len(js):          # splitstr: lines the JP shares between calls got a string of their own
+            counts['chuoi tach rieng'] = counts.get('chuoi tach rieng', 0) + len(vs) - len(js)
         for i, (a, b) in enumerate(zip(js, vs)):
             for kind in tags.losses(a, b):
                 add('mat ' + kind, nm, i, a, b)

@@ -506,7 +506,17 @@ Code addresses strings **by index only**: `0e` + big-endian u32 pushes string N,
 `2b 2c argc 00` calls the function whose name was pushed last, with the argc
 pushes before it as arguments. Other opcodes exist (flags, branches) but no
 string is ever reached by offset, so strings can change length freely and the
-code is copied byte for byte. Every VI script keeps code identical to JP.
+code is copied byte for byte. Every VI script keeps code identical to JP, with
+one exception: **split strings**. The JP script pushes one string for every call that
+speaks the same line (「ああ」 x3), so the sheet's rows for it can only share a
+translation. When the rows are translated differently, `applysheet.py` appends a string
+per differing row (`kuv.build(repoint=...)`: the table grows by 8 B per string, sections
+11-15 and the pool move up with it, they hold code-relative values only) and changes the
+4-byte operand of that call's push. The k-th sheet row with that string is the k-th message
+call pushing it; when the counts differ the row stays skipped. `kuv.same_code` lets
+`patch.verify` and `audit.py` accept exactly those operands; `patch.build` rebuilds every
+script from the JP table and code each time, so the splits are idempotent. Not seen in
+game yet (2026-11-29, 54 splits).
 
 The 02/10 build wrote `[19]` as code length + pool growth in 10 files
 (`EV03_0008_01`, seven `EV05_*` scripts, `EV06_0005_01`, `EV06_0007_02`). The game tolerated it;

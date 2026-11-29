@@ -298,7 +298,26 @@ class ApplySheetTest(unittest.TestCase):
         self.assertEqual(writes['A.tat'], {2: 'Vâng', 3: 'っ！', 7: 'Viるt'})
         self.assertEqual(dict((x['r']['row'], x.get('why', x['action'])) for x in rep),
                          {2: 'write', 3: 'write', 4: 'japanese', 5: 'untranslated', 6: 'jp-mismatch',
-                          7: 'duplicate', 8: 'write'})
+                          7: 'write', 8: 'write'})
+        # the second row's text goes to a string of its own (splitstr), the first keeps the shared one
+        self.assertEqual([x['r']['row'] for x in rep if x.get('split')], [7])
+        self.assertEqual([x['enc'] for x in rep if x.get('split')], ['Dạ'])
+
+    def test_split_repoints_one_call_to_a_string_of_its_own(self):
+        # the same JP line spoken twice: one string, two calls
+        strs = ['', 'NameMess', 'N', '「ああ」', 'KW']
+        code = (push(2) + push(3) + push(1) + call(2) + push(4) + call(0)) * 2
+        raw = make_kuv('S.tat', strs, code)
+        pos = [a[-1][1] for f, a, _ in kuv.push_args(raw) if f == 'NameMess']
+        self.assertEqual(len(pos), 2)
+        out = kuv.build(raw, strs + ['Được.'], {pos[1]: 5})
+        self.assertEqual(kuv.parse(out)[1], strs + ['Được.'])
+        self.assertEqual([a[-1] for f, a, _ in kuv.calls(out) if f == 'NameMess'], [3, 5])
+        self.assertTrue(kuv.length_ok(out))
+        self.assertTrue(kuv.same_code(raw, out))
+        self.assertFalse(kuv.same_code(raw, kuv.build(raw, strs + ['x'], {pos[1]: 2})))
+        # building again from the JP script and the same strings gives the same bytes
+        self.assertEqual(kuv.build(raw, strs + ['Được.'], {pos[1]: 5}), out)
 
     def test_speaker_names_follow_speaker_vi(self):
         # string 2 = 小鳥と戯れる男, 3 = the heroine's ${FirstName}, 4 = a name that is also a line
