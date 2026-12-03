@@ -46,12 +46,12 @@ def mark(cv, kind, cx, top, lvl=0, dx=0):
     elif kind == 'hook':
         cv.stroke(bez((x0-2.2, y0-8.2), (x0+3.2, y0-10.8), (x0+2.8, y0-6.8)) + bez((x0+2.8, y0-6.8), (x0+2.3, y0-5), (x0, y0-4.6)))
     elif kind == 'tilde':
-        k = 0.8 if lvl >= 7 else 1.0
+        k = 0.8 if abs(lvl - 5.7) < 0.01 else 1.0
         cv.stroke(bez((x0-5.5*k, y0-6.2), (x0-3*k, y0-10.5), (x0, y0-7.2)) + bez((x0, y0-7.2), (x0+3*k, y0-4), (x0+5.5*k, y0-8.4)))
     elif kind == 'circ':
         cv.stroke([(x0-5, y0-2.2), (x0, y0-7), (x0+5, y0-2.2)])
     elif kind == 'breve':
-        cv.stroke(bez((x0-5, y0-8), (x0, y0-1.5), (x0+5, y0-8), 12))
+        cv.stroke(bez((x0-5, y0-5.5), (x0, y0+1.1), (x0+5, y0-5.5), 12))
 
 TONES = {'̀': 'grave', '́': 'acute', '̉': 'hook', '̃': 'tilde'}
 
@@ -102,7 +102,7 @@ def build_glyph(ch):
                 tdx = 0
             lvl = 5.5 if t in ('acute', 'grave') else 5
         elif shape and shape[0] == '̆':
-            lvl = 7.5
+            lvl = 5.7
             tdx = 0
         if not shape and t in ('hook', 'tilde'):
             lvl = -1.6                      # plain letter: sit lower
@@ -120,6 +120,18 @@ def build_glyph(ch):
     big = Image.fromarray(a).resize((W*UP, H*UP), Image.BICUBIC)
     m = (np.array(big) >= 128) | cv.mask()
     return g, m, adv
+
+def comma_mask(m, ch):
+    """',' and the lower half of ';' redrawn with a visible tail (the JP comma is a bare blob)."""
+    cv = Canvas()
+    cv.dot(12.6, 47.6, 2.5)
+    cv.stroke(bez((13.3, 48.6), (13.6, 52.2), (10.8, 55.2)), 2.8)
+    mk = cv.mask()
+    if ch == ';':
+        keep = m.copy()
+        keep[40 * UP:, :] = False
+        return keep | mk
+    return mk
 
 def trace(m, ox, base_row, pen):
     pl = potrace.Bitmap(~m).trace(turdsize=6, alphamax=1.0, opttolerance=0.4)
@@ -150,7 +162,10 @@ for g in f.glyphs:
     pen = TTGlyphPen(None)
     if al.getbbox():
         big = Image.fromarray(np.array(al)).resize((W*UP, H*UP), Image.BICUBIC)
-        trace(np.array(big) >= 128, 8 - g.dx, 60 - g.dy, pen)
+        mm = np.array(big) >= 128
+        if chars[0] in ',;':
+            mm = comma_mask(mm, chars[0])
+        trace(mm, 8 - g.dx, 60 - g.dy, pen)
     add(name, chars, pen.glyph(), g.adv)
 VN = [c for c in 'ÀÁẢÃẠĂẰẮẲẴẶÂẦẤẨẪẬÈÉẺẼẸÊỀẾỂỄỆÌÍỈĨỊÒÓỎÕỌÔỒỐỔỖỘƠỜỚỞỠỢÙÚỦŨỤƯỪỨỬỮỰỲÝỶỸỴĐ']
 VN = VN + [c.lower() for c in VN]
