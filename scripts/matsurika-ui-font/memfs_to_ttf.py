@@ -1,5 +1,6 @@
 import sys, numpy as np, potrace
-sys.path.insert(0, '/Users/trangvttran/Documents/Otome/matsurika/tools')
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'engines', 'rrlib', 'tools'))
 import font as F
 from PIL import Image
 from fontTools.fontBuilder import FontBuilder
@@ -12,6 +13,11 @@ fmap = json.load(open(sys.argv[4], encoding='utf-8')) if len(sys.argv) > 4 else 
 UP = 4            # trace at 4x
 S = 25.0 / UP     # font units per upscaled pixel (UPM 1000, 40 px em)
 f = F.Font.load(src)
+# only Latin, Vietnamese and punctuation get traced (the JP kana/kanji would take hours);
+# the codes the map draws Vietnamese letters on stay in
+def wanted(c):
+    o = ord(c)
+    return 0x20 <= o < 0x250 or 0x1e00 <= o < 0x1f00 or 0x2000 <= o < 0x2070 or c in fmap.values()
 inv = {}
 for ch, i in f.char_index.items():
     inv.setdefault(i, []).append(ch)
@@ -31,7 +37,7 @@ metrics = {}
 ymax, ymin = 0, 0
 n = 0
 for g in f.glyphs:
-    chars = [c for c in inv.get(g.index, []) if len(c) == 1]
+    chars = [c for c in inv.get(g.index, []) if len(c) == 1 and wanted(c)]
     if not chars:
         continue
     name = 'uni%04X' % ord(chars[0]) if ord(chars[0]) < 0x10000 else 'u%X' % ord(chars[0])
