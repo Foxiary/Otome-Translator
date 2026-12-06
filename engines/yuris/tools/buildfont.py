@@ -9,14 +9,17 @@ stand-in character for each letter (see its --map). This builds a TrueType font 
   * the Japanese characters the patched game still shows (kana, punctuation, kanji) come from a
     second font, so nothing turns into an empty box.
 
-The engine lays text out on a fixed grid (\\TD.SIZE gives a width and a height; a single-byte
-character takes half the width, a double-byte one the whole width) and measures nothing, so the
-font is built like MS Mincho / MS Gothic: 1000 units to the em, single-byte glyphs 500 wide,
-the rest 1000 wide, ascent + descent = 1000, average character width 500. Wide Latin letters
-(m, w, M ...) are narrowed to fit their half cell.
+The engine lays text out on a fixed grid (\TD.SIZE gives a width and a height; a single-byte
+character takes half the width, a double-byte one the whole width) and ignores the font's own
+advance widths, so by default the font is built like MS Mincho / MS Gothic: 1000 units to the em,
+single-byte glyphs 500 wide, the rest 1000 wide, ascent + descent = 1000, average character width
+500, wide Latin letters (m, w, M ...) narrowed to fit their half cell. That spaces letters evenly
+but not well ("l i u"). With --proportional the Latin letters keep their natural shape and width and
+widths.json lists the width of each one; exepatch.py then makes the game space the text with them.
 
     python buildfont.py --map char_map.json --game patch_folder --name "VN Mincho" \\
         --latin Newsreader_24pt-Regular.ttf --japanese SourceHanSerifCN-Regular.otf --out VNMincho.ttf
+        [--proportional]    also writes VNMincho.widths.json for exepatch.py
 
 Both source fonts must allow modification (SIL OFL, Apache ...). Their copyright and license
 notices are copied into the new font; keep the license files next to it if you share it.
@@ -35,6 +38,7 @@ from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.ttLib import TTFont, newTable
 
 UPM = 1000
+REF = 23                            # widths.json is measured at this cell height (exepatch.py)
 HALF, FULL = 500, 1000
 ASCENT, DESCENT = 750, 250          # ascent + descent == UPM, like the MS fonts (cell height == em); see --ascent
 CJK_TOP = 880                       # a Source Han / Noto glyph box runs from -120 to 880 around its baseline
@@ -91,13 +95,14 @@ class Source:
         return pen.glyph()
 
 
-def fit(src, cp, cell, max_ink, scale, bias=0.5, keep_design=False, clamp=True, dy=0.0):
+def fit(src, cp, cell, max_ink, scale, bias=0.5, keep_design=False, clamp=True, dy=0.0, natural=False, tracking=0):
     """-> (glyph, advance, note): the glyph of cp inside a cell of width `cell`.
     Ink wider than max_ink is narrowed; ink taller than the cell is shrunk (clamp);
-    keep_design leaves a glyph already designed for this cell width where it is; dy moves it up."""
+    keep_design leaves a glyph already designed for this cell width where it is; dy moves it up.
+    natural: keep the glyph's own shape, side bearings and advance (plus tracking), whatever the cell."""
     b = src.bounds(cp)
     if b is None:
-        return TTGlyphPen(None).glyph(), cell, ''
+        return TTGlyphPen(None).glyph(), (max(1, int(round(src.advance(cp) * scale + tracking))) if natural else cell), ''
     x0, y0, x1, y1 = (v * scale for v in b)
     sx = sy = scale
     note = ''
@@ -106,6 +111,8 @@ def fit(src, cp, cell, max_ink, scale, bias=0.5, keep_design=False, clamp=True, 
         sy *= f
         note = 'height x%.2f' % f
     ink = x1 - x0
+    if natural:
+        return src.draw(cp, sx, sy, 0.0, dy), max(1, int(round(src.advance(cp) * scale + tracking))), note
     if ink > max_ink:
         sx *= max_ink / ink
         note = (note + ' ' if note else '') + 'width x%.2f' % (max_ink / ink)
@@ -155,6 +162,17 @@ def build(a):
         raise SystemExit('the Latin font has no glyph for: ' + ''.join(lack))
 
     glyphs, metrics, cmap, notes = {'.notdef': notdef()}, {'.notdef': (HALF, 60)}, {}, {}
+    prop = a.proportional
+    widths = {'ref': REF, 'unit': 16, 'font': a.name, 'single': {}, 'double': {}, 'blank': []}   # px/16 at cell REF, by Shift-JIS code
+
+    def width_of(code_chars, adv, blank=False):
+        """Remember the real width of the character the game stores as code_chars (its Shift-JIS bytes).
+        blank: a space, which has no ink (the game collapses one at the start of a line)."""
+        raw = code_chars.encode('cp932')
+        key = str(raw[0] if len(raw) == 1 else raw[0] << 8 | raw[1])
+        widths['single' if len(raw) == 1 else 'double'][key] = max(1, int(round(adv * REF * 16 / UPM)))
+        if blank:
+            widths['blank'].append(int(key))
 
     def put(cp, glyph, adv, note=''):
         name = 'uni%04X' % cp
@@ -170,15 +188,26 @@ def build(a):
             continue
         ch = chr(cp)
         if cp == 0x20:
-            put(cp, TTGlyphPen(None).glyph(), HALF)
+            adv = max(1, int(round(latin.advance(cp) * a.scale + a.tracking))) if prop else HALF
+            put(cp, TTGlyphPen(None).glyph(), adv)
+            if prop:
+                width_of(ch, adv, blank=True)
             continue
-        g, adv, note = fit(latin, cp, HALF, HALF_INK, a.scale, LEFT_BIAS.get(ch, RIGHT_BIAS.get(ch, 0.5)))
+        g, adv, note = fit(latin, cp, HALF, HALF_INK, a.scale, LEFT_BIAS.get(ch, RIGHT_BIAS.get(ch, 0.5)),
+                           natural=prop, tracking=a.tracking)
         put(cp, g, adv, note)
+        if prop:
+            width_of(ch, adv)
     # stand-ins
     for letter, sub in stand.items():
         cell, ink = (HALF, HALF_INK) if one_byte(sub) else (FULL, FULL_INK)
-        g, adv, note = fit(latin, ord(letter), cell, ink, a.scale)
+        # a space or a punctuation mark in the map (the game's lexer cuts a line at those, see
+        # applysheet.py) keeps the placement it has in the ASCII range
+        bias = LEFT_BIAS.get(letter, RIGHT_BIAS.get(letter, 0.5)) if cell == HALF else 0.5
+        g, adv, note = fit(latin, ord(letter), cell, ink, a.scale, bias, natural=prop, tracking=a.tracking)
         put(ord(sub), g, adv, note)
+        if prop:
+            width_of(sub, adv, blank=letter == ' ')
     # everything else the game shows comes from the Japanese font
     in_game = {ord(c) for c in text_of_game(a.game)} if a.game else set()
     stand_cps = {ord(s) for s in stand.values()}
@@ -206,7 +235,7 @@ def build(a):
     fb.setupHorizontalMetrics({n: (metrics[n][0], getattr(glyphs[n], 'xMin', 0) if glyphs[n].numberOfContours else 0) for n in order})
     fb.setupHorizontalHeader(ascent=ASCENT, descent=-DESCENT, lineGap=0)
     fb.setupNameTable({})
-    fb.setupOS2(version=4, xAvgCharWidth=HALF, usWeightClass=400, usWidthClass=5, fsType=0,
+    fb.setupOS2(version=4, xAvgCharWidth=(int(sum(m[0] for n, m in metrics.items() if n.startswith('uni00')) / max(1, sum(1 for n in metrics if n.startswith('uni00')))) if prop else HALF), usWeightClass=400, usWidthClass=5, fsType=0,
                 sTypoAscender=ASCENT, sTypoDescender=-DESCENT, sTypoLineGap=0,
                 usWinAscent=ASCENT, usWinDescent=DESCENT,
                 sxHeight=int(latin.font['OS/2'].sxHeight * latin.k * a.scale),
@@ -227,6 +256,9 @@ def build(a):
         nm.setName(v, i, 3, 1, 0x409)
     font['head'].fontRevision = 1.0
     font.save(a.out)
+    if prop:
+        with open(a.widths, 'w', encoding='utf-8') as f:
+            json.dump(widths, f, indent=0)
     return font, stand, notes, missing
 
 
@@ -240,8 +272,14 @@ def main(argv=None):
     ap.add_argument('--name', default='VN Mincho', help='family name (plain ASCII); give it to applysheet.py --font')
     ap.add_argument('--scale', type=float, default=0.94, help='scale the Latin letters (default 0.94)')
     ap.add_argument('--ascent', type=int, default=750, help='units above the baseline in the 1000-unit cell; the rest is descent (default 750: room for descenders)')
+    ap.add_argument('--proportional', action='store_true',
+                    help='keep each Latin letter at its natural width and write <out>.widths.json for exepatch.py')
+    ap.add_argument('--tracking', type=int, default=0, help='with --proportional: units (of 1000 per em) added after every letter')
+    ap.add_argument('--widths', help='with --proportional: where to write the widths (default: <out without .ttf>.widths.json)')
     ap.add_argument('--out', required=True, help='the .ttf to write')
     a = ap.parse_args(argv)
+    if a.proportional and not a.widths:
+        a.widths = os.path.splitext(a.out)[0] + '.widths.json'
     if hasattr(sys.stdout, 'reconfigure'):
         sys.stdout.reconfigure(encoding='utf-8', errors='replace')
     try:
@@ -253,6 +291,8 @@ def main(argv=None):
     print('wrote %s: %d glyphs, %.0f KB' % (a.out, len(font.getGlyphOrder()), os.path.getsize(a.out) / 1024.0))
     print('stand-ins: %d (%d half-width cells, %d full-width cells)' % (
         len(stand), sum(1 for s in stand.values() if one_byte(s)), sum(1 for s in stand.values() if not one_byte(s))))
+    if a.proportional:
+        print('widths for exepatch.py: %s' % a.widths)
     if notes:
         print('adjusted to fit: ' + ', '.join('%s (%s)' % kv for kv in sorted(notes.items())[:60]))
     if missing:

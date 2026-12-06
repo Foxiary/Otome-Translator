@@ -1,0 +1,119 @@
+# -*- coding: utf-8 -*-
+"""linewrap.py - break story lines between words, not in the middle of one.
+
+The YU-RIS engine fills a text line character by character and starts the next line at the first
+character that no longer fits, so with a Latin script a word is cut wherever the line happens to
+end. applysheet.py (--wrap) uses this to put an in-game line break (\\r) before the space that
+ends each line instead.
+
+A line must satisfy two limits, both measured from where the text starts:
+
+  grid   what the ENGINE counts: 11 px for a single-byte character, 23 for a double-byte one (at the
+         game's 23 px text size). Past 781 px it wraps by itself, in the middle of a word.
+  prop   what is DRAWN once exepatch.py spaces the letters by their real widths (widths.json from
+         buildfont.py). Keeping it under 759 px keeps the text inside the window frame, where the
+         original Japanese lines ended.
+
+A break inside a name or any other code the game fills in (\\TXSG(...)) cannot be measured, so such a
+code counts as a word of `unknown_px` pixels.
+"""
+import json
+import re
+
+import ysheet
+
+HARD_BREAK = re.compile(r'(\\[rRnN])(?![A-Za-z.])')   # a break the translator wrote
+LETTER = re.compile(r'[A-Za-z.]')
+FILLED_IN = ('TXSG', 'G', 'G.P')                          # codes that print a name or a number
+
+
+class Wrapper:
+    def __init__(self, widths_path, space, grid_px=781, prop_px=759, unknown_px=88):
+        with open(widths_path, encoding='utf-8') as f:
+            w = json.load(f)
+        self.ref = w.get('ref', 23)
+        self.px = {}
+        for kind in ('single', 'double'):
+            for k, v in w[kind].items():
+                self.px[int(k)] = v / 16.0
+        self.blank = set(w.get('blank', []))
+        self.space = space                # the character the game stores a space as (a stand-in or ' ')
+        self.grid_px, self.prop_px, self.unknown_px = grid_px, prop_px, unknown_px
+        self.breaks = 0                   # breaks inserted so far
+
+    def key(self, ch):
+        raw = ch.encode('cp932')
+        return raw[0] if len(raw) == 1 else raw[0] << 8 | raw[1]
+
+    def char(self, ch):
+        """(grid px, proportional px, is a space) of one stored character."""
+        raw = ch.encode('cp932')
+        grid = 11 if len(raw) == 1 else 23
+        k = self.key(ch)
+        return grid, self.px.get(k, float(grid)), k in self.blank
+
+    def code(self, text):
+        m = re.match(r'\\([A-Za-z.]+)', text)
+        n = self.unknown_px if m and m.group(1) in FILLED_IN else 0
+        return float(n), float(n)
+
+    def items(self, s):
+        """[(text, grid, prop, is_space)] for a stretch of stored text, inline codes included."""
+        out, pos = [], 0
+        for m in ysheet.CODE.finditer(s):
+            for ch in s[pos:m.start()]:
+                out.append((ch,) + self.char(ch))
+            g, p = self.code(m.group())
+            out.append((m.group(), g, p, False))
+            pos = m.end()
+        for ch in s[pos:]:
+            out.append((ch,) + self.char(ch))
+        return out
+
+    def wrap(self, text, indent=0, tail=0):
+        """text with a \\r put before the space that ends each line. indent: px the engine leaves at the left
+        of every line (a quoted line is indented under the opening bracket); tail: px of what is appended
+        after the text (the closing bracket)."""
+        parts = HARD_BREAK.split(text)        # text, break, text, break ...
+        out = []
+        for i, part in enumerate(parts):
+            if i % 2:
+                out.append(part)
+            else:
+                out.append(self.segment(part, indent, tail if i == len(parts) - 1 else 0))
+        return ''.join(out)
+
+    def segment(self, text, indent, tail):
+        words, spaces, word = [], [], []         # [(spaces before, word items)]
+        for it in self.items(text):
+            if it[3]:
+                if word:
+                    words.append((spaces, word))
+                    spaces, word = [], []
+                spaces.append(it)
+            else:
+                word.append(it)
+        if word or spaces:
+            words.append((spaces, word))
+        cap_g, cap_p = self.grid_px - indent, self.prop_px - indent
+        out, g, p = [], 0.0, 0.0
+        for n, (spaces, word) in enumerate(words):
+            sg, sp = sum(i[1] for i in spaces), sum(i[2] for i in spaces)
+            wg, wp = sum(i[1] for i in word), sum(i[2] for i in word)
+            if n == len(words) - 1:
+                wg, wp = wg + tail, wp + tail
+            stext, wtext = ''.join(i[0] for i in spaces), ''.join(i[0] for i in word)
+            if not out:                           # first word of the segment
+                out.append(stext + wtext)
+                g, p = sg + wg, sp + wp
+            elif g + sg + wg <= cap_g and p + sp + wp <= cap_p or not word:
+                out.append(stext + wtext)
+                g, p = g + sg + wg, p + sp + wp
+            else:
+                # the engine reads a macro name up to the first character that is not a letter or '.', so a
+                # word that starts with a letter needs the space back after the break (it takes no room: exepatch.py)
+                lead = self.space if wtext and LETTER.match(wtext[0]) else ''
+                out.append('\\r' + lead + wtext)
+                self.breaks += 1
+                g, p = (11 if lead else 0) + wg, wp
+        return ''.join(out)

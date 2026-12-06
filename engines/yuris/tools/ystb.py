@@ -36,6 +36,7 @@ import struct
 import sys
 
 CALL = 0x2b
+DIALOG = 0x0a   # the instruction that opens a Windows message box: message = parameter 1, title = parameter 0
 MIN_VERSION = 0x1CB
 
 
@@ -133,6 +134,13 @@ class Ystb:
                 if name is not None:
                     out.append((name, {self.args[i][0]: i for i in mine[1:]}))
         return out
+
+    def dialog_strings(self, text):
+        """Argument indexes of the strings equal to `text` in a script that opens a message box (opcode 10).
+        The title bar of the engine's confirmation dialogs is such a string, set in each script that asks."""
+        if not any(op == DIALOG for op, _, _ in self.insts):
+            return []
+        return [i for i, s in self.strings() if s == text]
 
     def shared(self, ai):
         """Other arguments that point at exactly the same bytes as argument ai."""

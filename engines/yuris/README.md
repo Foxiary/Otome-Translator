@@ -9,10 +9,13 @@ These tools are standalone. They are not wired into the app's UI or its engine c
 ```
 tools/ypf.py           read / write YPF archives (v500)
 tools/ystb.py          read / patch the compiled scripts (.ybn) inside ysbin.ypf
-tools/ysheet.py        what the sheet is made of (shared by the two tools below)
+tools/ysheet.py        what the sheet is made of (shared by the tools below)
 tools/extractsheet.py  game  -> translation sheet (.xlsx)
 tools/applysheet.py    filled sheet -> patched game files
-tools/buildfont.py     character map -> the font the patched game needs (.ttf)
+tools/lexfix.py        teaches the game's story lexer to read half-width katakana (applysheet.py calls it)
+tools/buildfont.py     character map -> the font the patched game needs (.ttf), and with --proportional the letter widths
+tools/exepatch.py      game exe -> exe that spaces letters by their real widths and loads the font file by itself
+tools/linewrap.py      breaks story lines between words (applysheet.py --wrap calls it)
 ```
 
 ## Use
@@ -47,7 +50,7 @@ originals (or point `--game` at a copy that has them) before extracting or apply
 | story tabs (`op1`, `will2` ...) | `pac/scenario.ypf` | dialogue, thoughts, narration, choices, name-entry window texts. Speaker names stay as the Japanese key in the script. |
 | Names | `pac/ysbin.ypf` | the name shown in the message window. The three heroine names are typed by the player in game; their rows are ignored. `speaker_vi` in a story tab is only a fallback when `name_vi` is empty. |
 | Glossary | `pac/ysbin.ypf` | titles and texts. `\N` (line break) is stored the way the game stores it. A translated title also rewrites every `\TIPS.SET(...)` that points at it. |
-| System | `pac/ysbin.ypf` | ending and scene titles, confirm dialogs, weekdays, quit dialog |
+| System | `pac/ysbin.ypf` | ending and scene titles, confirm dialogs (messages and their title bar), weekdays, quit dialog |
 | bonus tabs, `manual` | text files | UTF-8 (the readme stays Shift-JIS when everything fits). No encoding limit here. |
 
 A translated name-entry default (the "カレン" default of `\INPUT.G`) also rewrites the
@@ -83,6 +86,34 @@ a Latin letter, so words are not spread apart); the rest get unused level-2 kanj
 For the 100 letters of Monochrome Wizard the 63 half-width ones are 99.3% of all occurrences. Use
 `--no-halfwidth` for kanji only.
 
+### A story line must be one word: spaces and punctuation get stand-ins too
+
+*Monochrome Wizard* does not read its story with the engine's own parser. A script in `ysbin.ypf`
+(`es.SCENARIO.LEXER`, `yst00053.ybn`) cuts every story line into tokens and treats as one **word**
+the Shift-JIS double-byte characters and the single-byte `A-Z a-z 0-9 _ . /`. Anything else ends
+the word: a space, a comma, a quote, a bracket, a half-width katakana. The line is then handed to
+the text engine **one word at a time and only the first word is used**, so a Japanese line (one
+word) shows completely, and a translation with spaces would show only its first word. Commas have a
+second effect: the script that runs a line counts the `,` tokens as command arguments, and a few
+dozen of them overflow its 64-entry argument array (`YU-RIS Debug Info`, "array element exceeds the
+array size", in `es_scenario_text.yst`). This was seen in the real engine, not only read from the code.
+
+So `applysheet.py` keeps a translated story line (dialogue, thought, narration, choice) a single
+word:
+
+- `--suggest-map` also ranks the **space and the ASCII punctuation** (`, ! ? : ; " ' ( ) - ~ & ...`)
+  and gives them stand-ins; the font draws the space stand-in as an empty glyph. Letters, digits,
+  `_ . /` stay as they are. A line that still holds a separator is reported ("the game would cut
+  the line at ...") and counted in the summary.
+- Inline codes (`\r`, `\TXSG(101)`, ...) are never mapped, and a letter right after `\r` / `\n` gets
+  a joiner (the stand-in space), because the game would read `\rToday` as a macro named `rToday`.
+- `lexfix.py` makes the lexer count half-width katakana as word characters. It rewrites the two
+  expressions of `yst00053.ybn` that test for the first byte of a word and for a byte inside a word
+  (3 places) and does nothing unless it finds them exactly as the game has them. No Japanese line
+  of the game holds a half-width katakana, so nothing that worked changes. It runs whenever the map
+  has a half-width stand-in; `--no-lexfix` skips it. A kanji-only map (`--no-halfwidth`) needs no lexer
+  change.
+
 The engine lays text out on a fixed grid (`\TD.SIZE(sx, sy)`, half a cell per single-byte character)
 and imports no text-measuring call, so the font is built like MS Mincho: 1000 units to the em,
 single-byte glyphs 500 wide, others 1000, ascent + descent = 1000, `xAvgCharWidth` 500 (GDI scales
@@ -99,8 +130,71 @@ The name must be plain ASCII.
 
 **Install the font in Windows** (right-click the `.ttf`, Install for current user): the game asks
 GDI for the face by name and has no way to load a font file itself. Without it Windows substitutes
-another font and the stand-ins show as katakana and kanji. The player's own choice on the in-game
-font screen replaces this face the same way.
+another font and the stand-ins show as katakana and kanji. (A game exe patched with `exepatch.py
+--font-file` loads the font by itself and needs no installing; see the next section.) The player's
+own choice on the in-game font screen replaces this face the same way. Build the font again whenever
+the map changes (it is drawn from the map), and uninstall the old copy first: both carry the same face name.
+
+**Text Windows draws itself** (the name-entry window's prompt, default and caption, the quit dialog,
+and every confirmation dialog: its message `$T(13,..)` and its title bar) uses the system font, not
+the game's, so a stand-in would show as the katakana or kanji it really is. Those rows get plain
+letters instead (accents removed, nothing mapped) and a warning says so. **Write them in English**:
+Vietnamese without its accents reads badly. Names the player types are stored in Shift-JIS and
+lose their accents too.
+
+The title bar of the confirmation dialogs (`確認`) exists only in the compiled scripts, once in every
+script that opens a message box (opcode 10; 9 scripts in Monochrome Wizard). `extractsheet.py` finds
+it and gives it one `confirm_caption` row in the System tab, and `applysheet.py` sets it everywhere.
+Not translated, and not in the sheet: the developer-only "デバッグ機能" dialogs, and the engine's window
+menu (the "restore the original size" question and the version box in `yst00038.ybn`).
+
+## Letter spacing and line breaks (the game exe is patched)
+
+With the fixed-cell font above every letter sits in a half cell, so `l` and `i` float apart and `m`
+and `w` are squeezed, and the engine ends a line wherever the cell count runs out, often inside a
+word. Collar x Malice and Code:Realize (the other engines in this repo) are drawn at the glyph's own
+width; this is the same thing for YU-RIS, in three parts. Use the same font name in all three, and
+it **must start with `VN`** (the exe patch only touches text drawn in such a face):
+
+```powershell
+python buildfont.py --map map.json --game patch --name "VN Mincho P" --latin Newsreader_14pt-Regular.ttf --japanese SourceHanSerifCN-Regular.otf --proportional --scale 1.05 --out patch/ゲームデータ/VNMinchoP.ttf
+python applysheet.py --sheet S.xlsx --game G --out patch --map map.json --font "VN Mincho P" --wrap widths.json --apply
+python exepatch.py --exe G/ゲームデータ/MonochromeWizard.exe --widths widths.json --out patch/ゲームデータ/MonochromeWizard.exe --font-file VNMinchoP.ttf
+```
+
+(`--proportional` writes `<out>.widths.json` next to the font; move it out of the patch folder, it is
+only an input of the other two tools. The order matters the first time: `buildfont.py --game` reads a
+patched folder to cover its kanji, and `--wrap` needs the widths. So run `applysheet.py` once without
+`--wrap`, build the font from that folder, then run `applysheet.py` again with `--wrap` into an empty
+folder. The widths depend on the map and the Latin font only, so a later text change does not need a
+new font.)
+
+- **`buildfont.py --proportional`** keeps every Latin letter's own shape, side bearings and advance
+  (`--tracking N` adds N/1000 em after each letter) and writes `widths.json`: the advance of every
+  character the game stores, in 1/16 px at the 23 px text size, keyed by its Shift-JIS code. A stand-in
+  has the width of the letter it stands for; the space and its stand-in are marked `blank`.
+- **`exepatch.py`** adds a section `.vnfix` to the exe. The engine draws story text one character per
+  call at positions from its own fixed grid (11 px per single-byte, 23 px per double-byte character; the
+  layout ignores the X stored by `\TD.SIZE`, so that could not be changed from the scripts). The patch keeps
+  the grid for the engine's bookkeeping and shifts what is *drawn*: per text line (found by its y) it
+  sums `real width - grid step` of the characters before and adds that to x. Menus and labels that are
+  drawn as whole strings are advanced by the real widths. A blank at the start of a line has no width.
+  With `--font-file` the call that lists the installed fonts first loads that file as a private font
+  (`AddFontResourceExA`, `FR_PRIVATE`: for the game process only), so the player installs nothing; the
+  file goes next to the exe. The hooks are found by their exact bytes (the build of `MonochromeWizard.exe`
+  with the 2,117,632-byte size): another build is refused, not guessed at. The original is never
+  modified. `--listing` prints a disassembly (needs `capstone`).
+- **`linewrap.py` / `applysheet.py --wrap`** puts an in-game line break `\r` before the space that ends
+  each line, so a line breaks between words. A line must fit two limits: what the engine counts (781
+  grid px from the left edge, 11 per single-byte character, or it breaks by itself in a word) and what
+  is drawn (759 px with the real widths, so the text stays in the window frame); a quoted line starts
+  its continuation lines under the opening bracket. The `\r` macro name reads letters and `.`, so a
+  space stand-in is put after `\r` when the next word starts with one (the patch gives it no width).
+  Names filled in by the game (`\TXSG(101)`) are counted as 88 px. `--wrap-grid-px` / `--wrap-prop-px`
+  change the limits. A break the translator typed (`\r`) is kept.
+
+Without `exepatch.py` the font still works with a fixed cell (build it without `--proportional`,
+install it in Windows), only with the spacing described at the start of this section.
 
 ## Safety
 
@@ -117,13 +211,23 @@ font screen replaces this face the same way.
 
 ## Not verified
 
-- **The game itself was not started.** The patch was checked by reading it back. The font was checked
-  by drawing the patched story lines through Windows GDI (`CreateFont` with the Shift-JIS charset,
-  `TextOutA` on the cp932 bytes, the font loaded for that process only): GDI picks the face, reports
-  an average width of half a cell, and whole-string and cell-by-cell drawing give the same picture.
-- Line breaking is the engine's. It breaks on a fixed cell count with no knowledge of Vietnamese words,
-  so a long line may be cut inside a word; the tools do not measure or re-wrap text.
-- A longer translation may not fit the message window or a button; the tools do not measure text.
+- **The game was never played through with a patch.** The patch was checked by reading it back. Single
+  translated lines (narration, dialogue, a line with `\r`, one with `\TXSG(101)`) were shown in a
+  scratch copy of the game started with the patched `scenario.ypf` and `ysbin.ypf`: each appeared
+  complete, which is what the lexer change is for. Choice lines, glossary titles and the backlog were
+  not looked at. The font was checked by drawing the patched story lines through Windows GDI
+  (`CreateFont` with the Shift-JIS charset, `TextOutA` on the cp932 bytes, the font loaded for that
+  process only): GDI picks the face, reports an average width of half a cell, and whole-string and
+  cell-by-cell drawing give the same picture.
+- **The proportional spacing and `--wrap`** were checked in a scratch copy of the game (patched exe,
+  `VNMinchoP.ttf`, the full patched scripts) on narration and dialogue lines, long ones included: no
+  letter is clipped, words are not cut and lines stay in the window; the title screen draws as before.
+  Not looked at with the patch: choices, the backlog, the name-entry window, the glossary and other
+  screens that draw whole strings, a long play-through, and whether old saves load. Names filled in by
+  the game are only estimated for the wrap (88 px).
+- Without `--wrap` line breaking is the engine's: it breaks on a fixed cell count with no knowledge of
+  Vietnamese words, so a long line may be cut inside a word.
+- A longer translation may not fit a button or a menu; only story lines are measured (`--wrap`).
 - Bold (`\TD.BOLD`) is drawn by GDI from the regular face (the font has no bold).
 - `ysbin.ypf` also holds tables (script list, labels) that do not store text sizes as far as could
   be seen; if a patched game refuses to start, restore the original `ysbin.ypf` first.

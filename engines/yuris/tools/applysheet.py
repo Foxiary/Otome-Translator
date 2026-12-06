@@ -33,6 +33,8 @@ import unicodedata
 
 from openpyxl import load_workbook
 
+import lexfix
+import linewrap
 import ypf
 import ysheet
 import ystb
@@ -42,12 +44,26 @@ FIXES = str.maketrans({'\u2013': '-', '\u2014': '\u2015', '\u00a0': ' ', '\u200b
 BAD_TITLE = re.compile(r'[",()\[\]]')
 LEVEL2 = (0x989F, 0xEAA4)  # JIS X 0208 level-2 kanji, as Shift-JIS codes
 
+# The game's own script (es.SCENARIO.LEXER, see lexfix.py) cuts a story line into words. It keeps
+# double-byte characters and the single-byte A-Z a-z 0-9 _ . in one word and ends the word at
+# anything else: a space, a comma, a bracket, a quote ... Only the first word of a text line is
+# shown, so a line has to be one word. These characters (ASCII, not a word character, not the
+# backslash that starts an inline code) therefore get a stand-in like the letters Shift-JIS lacks.
+LEXER_WORD = re.compile(r'[A-Za-z0-9_.]')
+LEXED = ('dialogue', 'thought', 'narration', 'choice')   # story categories the lexer reads as text
+
+
+def separator(c):
+    """True for a character that would end a word in the game's scenario lexer."""
+    return c < '\x80' and c != '\\' and not LEXER_WORD.match(c)
+
 
 # ---------------------------------------------------------------- encoding
 class Encoder:
     def __init__(self, charmap=None):
         self.map = charmap or {}
         self.bad = collections.Counter()   # characters cp932 cannot hold, over everything converted
+        self.sep = collections.Counter()   # separator characters (space, comma ...), same
         self._ok = {}
 
     def encodable(self, c):
@@ -61,16 +77,55 @@ class Encoder:
             self._ok[c] = ok
         return ok
 
-    def convert(self, text):
-        """-> (text as the game can store it, sorted unencodable characters)."""
+    def plain(self, text):
+        """The text with every letter Shift-JIS cannot hold reduced to its base letter (ế -> e, đ -> d)."""
+        out = []
+        for c in unicodedata.normalize('NFC', text).translate(FIXES):
+            if not self.encodable(c):
+                c = 'd' if c == 'đ' else 'D' if c == 'Đ' else unicodedata.normalize('NFD', c)[0]
+            out.append(c)
+        return ''.join(out)
+
+    def convert(self, text, plain=False):
+        """-> (text as the game can store it, sorted unencodable characters). plain: for text Windows
+        draws itself - accents are removed instead of mapping letters to stand-ins."""
+        if plain:
+            s = self.plain(text)
+            bad = sorted({c for c in s if not self.encodable(c)})
+            for c in s:
+                if not self.encodable(c):
+                    self.bad[c] += 1
+            return s, bad
         s = unicodedata.normalize('NFC', text).translate(FIXES)
+        for is_code, piece in self.pieces(s):
+            if not is_code:
+                for c in piece:
+                    if separator(c):
+                        self.sep[c] += 1
         if self.map:
-            s = ''.join(self.map.get(c, c) for c in s)
+            s = ''.join(piece if is_code else ''.join(self.map.get(c, c) for c in piece) for is_code, piece in self.pieces(s))
         bad = sorted({c for c in s if not self.encodable(c)})
         for c in s:
             if not self.encodable(c):
                 self.bad[c] += 1
         return s, bad
+
+    @staticmethod
+    def pieces(s):
+        """[(is_code, text)]: s cut around its inline codes (\\r, \\TXSG(101)), which are never mapped."""
+        out, pos = [], 0
+        for m in ysheet.CODE.finditer(s):
+            if m.start() > pos:
+                out.append((False, s[pos:m.start()]))
+            out.append((True, m.group()))
+            pos = m.end()
+        if pos < len(s):
+            out.append((False, s[pos:]))
+        return out
+
+    def separators(self, s):
+        """The separator characters left in s (outside inline codes)."""
+        return sorted({c for is_code, piece in self.pieces(s) if not is_code for c in piece if separator(c)})
 
 
 def load_map(path):
@@ -81,6 +136,9 @@ def load_map(path):
     for k, v in m.items():
         if len(k) != 1 or len(v) != 1:
             raise SystemExit('%s: "%s" -> "%s": both sides must be a single character' % (path, k, v))
+        if k == '\\' or separator(v):
+            raise SystemExit('%s: "%s" -> "%s": the backslash starts an inline code, and a replacement that is a space or '
+                             'punctuation would still cut the line in two' % (path, k, v))
         try:
             v.encode('cp932')
         except UnicodeEncodeError:
@@ -95,6 +153,7 @@ class Report:
     def __init__(self):
         self.rows = []
         self.count = collections.Counter()
+        self.cut = 0   # story lines the game's lexer would cut at a space or punctuation
 
     def add(self, status, tab, ref, category, msg=''):
         self.count[status] += 1
@@ -347,10 +406,12 @@ def apply_system(ybn, tabs, enc, rep, nl):
                 fam[m.group(1)][cur.get(m.group(1))] = (sc, params[33])
 
     def put(it, positions):
-        text, bad = enc.convert(it['vi'])
+        text, bad = enc.convert(it['vi'], plain=it['cat'] in NATIVE)
         if bad:
             rep.add('problem', 'System', it['rown'], it['cat'], 'characters Shift-JIS cannot hold: ' + ' '.join(bad))
             return
+        if it['cat'] in NATIVE and text != unicodedata.normalize('NFC', it['vi']).translate(FIXES):
+            rep.add('warning', 'System', it['rown'], it['cat'], 'drawn by Windows, not by the game font: accents removed (%s)' % text)
         done = 0
         for sc, ai in positions:
             err = ybn.set(sc, ai, text)
@@ -368,7 +429,7 @@ def apply_system(ybn, tabs, enc, rep, nl):
         if it['cat'] == 'ending_title' and it['vi']:
             ending_vi[it['key']] = it['vi']
     for it in items:
-        if not it['vi'] or it['cat'] in ('confirm_message', 'weekday', 'exit_dialog'):
+        if not it['vi'] or it['cat'] in ('confirm_message', 'confirm_caption', 'weekday', 'exit_dialog'):
             continue
         f = {'ending_title': 'endmode', 'scene_title': 'rpmode'}.get(it['cat'])
         if f is None:
@@ -398,6 +459,15 @@ def apply_system(ybn, tabs, enc, rep, nl):
         for k, it in enumerate(group):
             if it['vi']:
                 put(it, [(sc, run[k]) for sc, run in runs])
+    # the title bar the confirmation dialogs share: the same string, set again in every script that asks
+    for it in items:
+        if it['cat'] != 'confirm_caption' or not it['vi']:
+            continue
+        pos = [(sc, ai) for sc, y in ybn.Y.items() for ai in y.dialog_strings(it['jp'])]
+        if pos:
+            put(it, pos)
+        else:
+            rep.add('stale', 'System', it['rown'], 'confirm_caption', 'the dialog title is not in the compiled scripts')
     quit_rows = [it for it in items if it['cat'] == 'exit_dialog']
     for a in range(0, len(quit_rows) - 1, 2):
         pair = quit_rows[a:a + 2]
@@ -422,7 +492,7 @@ def check_codes(jp, vi):
     return ''
 
 
-def apply_story(game, tabs, enc, rep, nl, tips_renames):
+def apply_story(game, tabs, enc, rep, nl, tips_renames, wrapper=None):
     """-> ({entry name: new bytes}, {path: {line_no: [(start, end, text)]}}, expectations)."""
     names_sorted = sorted(ysheet.load_names(game), key=len, reverse=True)
     scripts = {scr: (path, text) for scr, path, text in game.story_scripts()}
@@ -466,10 +536,15 @@ def apply_story(game, tabs, enc, rep, nl, tips_renames):
             if clean(u.jp) != clean(cell(row, cols, 'jp_text')):
                 rep.add('stale', tab, ln, cat, 'the game line differs from jp_text')
                 continue
-            new, bad = enc.convert(vi)
+            new, bad = enc.convert(vi, plain=u.category in NATIVE)
             if bad:
                 rep.add('problem', tab, ln, cat, 'characters Shift-JIS cannot hold: ' + ' '.join(bad))
                 continue
+            if u.category in LEXED:
+                # the engine reads \r (a macro) up to the first character that is not a letter or '.', so a
+                # letter right after it would be taken as part of its name: put the stand-in space between
+                sp = enc.map.get(' ', ' ')
+                new = re.sub(r'(\\[rRnN])(?=[A-Za-z.])', lambda m: m.group(1) + sp, new)
             line = lines[ln - 1].rstrip('\r')
             a, b = u.span
             quoted = u.category in ('choice',) or u.category.startswith('input')
@@ -484,8 +559,19 @@ def apply_story(game, tabs, enc, rep, nl, tips_renames):
                     rep.add('problem', tab, ln, cat, 'a text line cannot start with \\, //, /* or #')
                     continue
             msg = check_codes(u.jp, new) if u.category in ('dialogue', 'thought', 'narration') else ''
+            if u.category in NATIVE and new != unicodedata.normalize('NFC', vi).translate(FIXES):
+                msg = 'drawn by Windows, not by the game font: accents removed (%s)' % new
+            left = enc.separators(new) if u.category in LEXED else []
+            if left:
+                rep.cut += 1
+                msg = (msg + '; ' if msg else '') + 'the game would cut the line at %s (not in --map); only the part before it shows' % (
+                    ' '.join(repr(c) for c in left))
             if u.bracket and new.endswith(ysheet.CLOSE[u.bracket]):
                 msg = (msg + '; ' if msg else '') + 'ends with the closing bracket (it is added automatically)'
+            if wrapper and u.category in ('dialogue', 'thought', 'narration'):
+                # a quoted line is indented under its opening bracket, and the closing bracket is added after the text
+                ind = len(u.bracket.encode('cp932')) * 11 if u.bracket else 0
+                new = wrapper.wrap(new, ind, ind)
             edits[path][ln].append((a, b, new))
             expect.append((path, ln, cat, new, k))
             if u.category == 'input_default':
@@ -597,6 +683,11 @@ def game_chars(game, ybn):
 # order puts the ones a line-breaking rule could treat specially (punctuation, voiced marks) last.
 HALF_ORDER = (list(range(0xB1, 0xDE)) + list(range(0xA6, 0xB1)) + [0xDE, 0xDF] + list(range(0xA1, 0xA6)))
 OLD_FONT = 'ＭＳ 明朝'   # the game's default face name, "ＭＳ 明朝"
+# Text that Windows draws itself (name-entry windows, the quit dialog, the confirmation dialogs) uses
+# the system font, not the game's, so a stand-in character would show as the katakana or kanji it
+# really is. Those rows get plain letters instead: accents removed, nothing mapped. Write them in
+# English (or plain ASCII) in the sheet; a Vietnamese text loses its accents here and reads badly.
+NATIVE = ('input_prompt', 'input_default', 'input_caption', 'exit_dialog', 'confirm_message', 'confirm_caption')
 
 
 def spare_halfwidth(used):
@@ -647,7 +738,7 @@ def spare_kanji(used):
 
 
 # ---------------------------------------------------------------- main
-def verify(game, out, wrote, scenario_text, ybn_new, ybn, expect, names_sorted, rep):
+def verify(game, out, wrote, scenario_text, ybn_new, ybn, expect, names_sorted, rep, lexed=()):
     """Re-open the written archives and check they hold exactly what was planned:
     untouched files byte for byte, patched scripts parsed again and compared."""
     bad = 0
@@ -689,6 +780,8 @@ def verify(game, out, wrote, scenario_text, ybn_new, ybn, expect, names_sorted, 
                         fail(e.name, ai, 'written string differs from the plan')
                 if len(z.args) != len(o.args) or z.insts != o.insts:
                     fail(e.name, '', 'script structure changed')
+                if e.name in lexed and not lexfix.is_patched(z):
+                    fail(e.name, '', 'the lexer change did not read back')
                 for i in range(len(o.args)):
                     if i not in changed and o.string(i) != z.string(i) and not any(j in changed for j in o.shared(i)):
                         fail(e.name, i, 'an untouched string changed')
@@ -721,6 +814,10 @@ def main(argv=None):
     ap.add_argument('--suggest-map', metavar='FILE', help='write a suggested map for the unencodable characters of the sheet, then stop')
     ap.add_argument('--no-halfwidth', action='store_true', help='with --suggest-map: use kanji only, no half-width katakana')
     ap.add_argument('--font', metavar='NAME', help='face name the game should use instead of "MS Mincho" (a font installed in Windows, plain ASCII)')
+    ap.add_argument('--no-lexfix', action='store_true', help="do not extend the game's scenario lexer to read half-width katakana (see lexfix.py)")
+    ap.add_argument('--wrap', metavar='WIDTHS.JSON', help='break story lines between words, with the letter widths buildfont.py --proportional wrote (see linewrap.py)')
+    ap.add_argument('--wrap-grid-px', type=int, default=781, help='with --wrap: what the engine fits in a line, in its own 11 px per half-width character (default 781)')
+    ap.add_argument('--wrap-prop-px', type=int, default=759, help='with --wrap: the widest a line may be drawn, with real letter widths (default 759)')
     ap.add_argument('--report', help='CSV of skipped rows and warnings (default: <out>/applysheet_report.csv with --apply)')
     ap.add_argument('--newline', metavar='CODE', help='what a line break typed inside a vi_text cell becomes, e.g. "\\r"')
     ap.add_argument('--strict', action='store_true', help='write nothing unless every filled row can be applied')
@@ -739,16 +836,33 @@ def main(argv=None):
     ybn = Ybn(game)
 
     tips = apply_glossary(ybn, tabs, enc, rep, nl)
-    scripts, edits, expect, speaker_vi, refs = apply_story(game, tabs, enc, rep, nl, tips)
+    wrapper = None
+    if a.wrap:
+        wrapper = linewrap.Wrapper(a.wrap, enc.map.get(' ', ' '), a.wrap_grid_px, a.wrap_prop_px)
+    scripts, edits, expect, speaker_vi, refs = apply_story(game, tabs, enc, rep, nl, tips, wrapper)
     apply_names(ybn, tabs, enc, rep, nl, speaker_vi)
     apply_system(ybn, tabs, enc, rep, nl)
     texts = apply_textfiles(game, tabs, enc, rep)
     if a.font:
         print('font: %d place(s) now name "%s"' % (apply_font(ybn, a.font, rep), a.font))
+    lexed = set()
+    if any(len(v.encode('cp932')) == 1 for v in enc.map.values()):   # half-width katakana stand-ins
+        if a.no_lexfix:
+            rep.add('warning', '', '', 'lexer', "half-width katakana stand-ins end a word in the game's scenario lexer: only the text before the first one shows (--no-lexfix)")
+        else:
+            where = [n for n, y in ybn.Y.items() if any(lexfix.find(y))]
+            n = lexfix.patch(ybn.Y)
+            if n:
+                lexed = set(where)
+                print('lexer: %d expression(s) extended so half-width katakana belong to a word (%s)' % (n, ', '.join(sorted(lexed))))
+            else:
+                rep.add('warning', '', '', 'lexer', 'the scenario lexer was not found in ysbin.ypf (a different game?): story lines with half-width katakana stand-ins would show only their first word')
 
     if a.suggest_map:
         used = game_chars(game, ybn)
-        bad = [c for c, _ in sorted(enc.bad.items(), key=lambda kv: (-kv[1], kv[0])) if c not in enc.map]
+        # letters Shift-JIS lacks, and the spaces and punctuation the game's lexer would cut a line at
+        count = enc.bad + enc.sep
+        bad = [c for c, _ in sorted(count.items(), key=lambda kv: (-kv[1], kv[0])) if c not in enc.map]
         half = [] if a.no_halfwidth else spare_halfwidth(used)
         spare = spare_kanji(used)
         if len(bad) > len(half) + len(spare):
@@ -758,9 +872,10 @@ def main(argv=None):
         with open(a.suggest_map, 'w', encoding='utf-8') as f:
             json.dump(dict(zip(bad, subs)), f, ensure_ascii=False, indent=1)
         nh = min(len(bad), len(half))
-        print('%d characters need a replacement; suggestions written to %s' % (len(bad), a.suggest_map))
+        print('%d characters need a replacement (%d letters Shift-JIS lacks, %d spaces and punctuation marks); suggestions written to %s' % (
+            len(bad), sum(1 for c in bad if c in enc.bad), sum(1 for c in bad if c in enc.sep), a.suggest_map))
         print('  %d most frequent -> half-width katakana (%.1f%% of the occurrences), %d -> unused kanji' % (
-            nh, 100.0 * sum(enc.bad[c] for c in bad[:nh]) / max(1, sum(enc.bad[c] for c in bad)), len(bad) - nh))
+            nh, 100.0 * sum(count[c] for c in bad[:nh]) / max(1, sum(count[c] for c in bad)), len(bad) - nh))
         return 0
     if enc.map:
         used = game_chars(game, ybn)
@@ -775,9 +890,14 @@ def main(argv=None):
     c = rep.count
     print('rows applied: %d (%d with a warning)   skipped: stale %d, problem %d   ignored: %d' % (
         c['applied'], c['warning'], c['stale'], c['problem'], c['ignored']))
+    if wrapper:
+        print('line breaks inserted between words: %d' % wrapper.breaks)
     print('would change: %d story script(s), %d compiled script(s), %d text file(s)' % (len(scenario_text), len(ybn_new), len(texts)))
     if refs:
         print('references rewritten: ' + ', '.join('%s x%d' % kv for kv in sorted(refs.items())))
+    if rep.cut:
+        print('WARNING: %d story line(s) hold a space or punctuation mark that is not in --map. The game would cut such a line there '
+              '(only the first word shows). Run --suggest-map again: it now includes them.' % rep.cut)
     for status, tab, ref, cat, msg in [r for r in rep.rows if r[0] in ('problem', 'stale')][:15]:
         print('  %s  %s %s [%s] %s' % (status, tab, ref, cat, msg))
     if c['problem'] + c['stale'] > 15:
@@ -826,7 +946,7 @@ def main(argv=None):
         for rel in stale:
             print('   ' + rel)
     bad = verify(game, out, [w for w in wrote if w[0] != 'text'], scenario_text, ybn_new, ybn, expect,
-                 sorted(ysheet.load_names(game), key=len, reverse=True), rep)
+                 sorted(ysheet.load_names(game), key=len, reverse=True), rep, lexed)
     report = a.report or os.path.join(out, 'applysheet_report.csv')
     rep.write(report)
     print('wrote %d file(s) under %s' % (len(wrote), out))

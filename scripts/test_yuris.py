@@ -19,7 +19,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'engines', 'yuris', 'tool
 
 import applysheet  # noqa: E402
 import buildfont  # noqa: E402
+import exepatch  # noqa: E402
 import extractsheet  # noqa: E402
+import lexfix  # noqa: E402
+import linewrap  # noqa: E402
 import ypf  # noqa: E402
 import ystb  # noqa: E402
 from openpyxl import load_workbook  # noqa: E402
@@ -179,6 +182,58 @@ def fill(src, dst, values):
     wb.save(dst)
 
 
+def lexer_ybn():
+    """A script holding the three expressions of the game's scenario lexer that lexfix.py extends:
+    the test for the first byte of a word, and twice the test for a byte inside a word."""
+    inside = lexfix.word_char(lexfix.AC8, lexfix.AC9, lexfix.AC0, lexfix.AC1)
+    return build_ybn([
+        (44, [(0, 1, lexfix.word_start(lexfix.AC0)), (0, 0, None), (0, 0, None)]),
+        (53, [(0, 1, lexfix.var(lexfix.AC1)), (0, 1, inside)]),
+        (44, [(0, 1, inside), (0, 0, None), (0, 0, None)])])
+
+
+def dialog_ybn():
+    """A script that opens a message box: opcode 10, title = parameter 0, message = parameter 1; the title
+    '確認' is also set by a plain assignment in front, the way the engine's confirmation scripts do it."""
+    return build_ybn([
+        (53, [(0, 3, tok('x')), (0, 3, tok('確認'))]),
+        (10, [(1, 3, tok('メッセージ')), (0, 3, tok('確認')), (14, 1, b'B\x01\x00\x01')])])
+
+
+def rpn(token, env):
+    """Evaluate an expression of a compiled script (see ystb.py): H variable, B / W number, V ... ) array
+    element and the operators = Z(>=) S(<=) & | * +. env: {variable number: value or {index: value}}."""
+    st, p = [], 0
+    while p + 3 <= len(token):
+        kind, n = token[p:p + 1], struct.unpack_from('<H', token, p + 1)[0]
+        body = token[p + 3:p + 3 + n]
+        p += 3 + n
+        if kind == b'H':
+            st.append(env[struct.unpack('<H', body[1:3])[0]])
+        elif kind == b'B':
+            st.append(struct.unpack('<b', body)[0])
+        elif kind == b'W':
+            st.append(struct.unpack('<h', body)[0])
+        elif kind == b'V':
+            st.append(('array', struct.unpack('<H', body[1:3])[0]))
+        elif kind == b')':
+            index, (_, vid) = st.pop(), st.pop()
+            st.append(env[vid].get(index, 0))
+        else:
+            b, a = st.pop(), st.pop()
+            st.append(int({b'=': a == b, b'Z': a >= b, b'S': a <= b, b'&': bool(a) and bool(b), b'|': bool(a) or bool(b),
+                           b'*': a * b, b'+': a + b}[kind]))
+    return st.pop()
+
+
+def lexer_env(lead, low):
+    """The lexer's variables for one character: lead byte, low byte, and its two lookup tables
+    (lead bytes 0x81-0x9F 0xE0-0xFC count as word characters, and so do A-Z a-z 0-9 _ . /)."""
+    leads = {b: 1 for b in list(range(0x81, 0xA0)) + list(range(0xE0, 0xFD))}
+    ascii_word = {ord(c): 1 for c in 'ABCXYZabcxyz0189_./'}
+    return {lexfix.AC0: lead, lexfix.AC1: low, lexfix.AC8: leads, lexfix.AC9: ascii_word}
+
+
 # ---------------------------------------------------------------- tests
 class FormatTests(unittest.TestCase):
     def test_ypf_unchanged_write_is_identical_and_replacement_works(self):
@@ -282,7 +337,9 @@ class RoundTrip(unittest.TestCase):
         pac = os.path.join(out, DATA, 'pac')
         arc = ypf.Ypf(os.path.join(pac, 'scenario.ypf'))
         s = arc.read(arc.by_name['scenario\\op1.txt']).decode('cp932').split('\r\n')
-        self.assertEqual(s[3], 'ウィリアム「Hello. \\rToday \\TXSG(101)」')
+        # a letter right after \r would be read as part of the macro name (\rToday), so a joiner goes between
+        self.assertEqual(s[3], 'ウィリアム「Hello. \\r Today \\TXSG(101)」')
+        self.assertIn('would cut such a line', text)    # no --map: the spaces would cut the lines in the game
         self.assertEqual(s[4], 'ウィリアム（An inner voice）')
         self.assertEqual(s[5], 'Narration here.')
         self.assertEqual(s[7], '\\SEL(「はい」, 「いいえ」)')             # untranslated: untouched
@@ -363,7 +420,7 @@ class RoundTrip(unittest.TestCase):
         self.assertEqual(code, 0)
         import json
         m = json.loads(read_text(suggest, 'utf-8'))
-        self.assertEqual(sorted(m), sorted(set('ếệđẹ')))
+        self.assertEqual(sorted(m), sorted(set('ếệđẹ ')))    # the space too: the game's lexer would cut the line at it
         for v in m.values():
             b = v.encode('cp932')
             self.assertTrue(len(b) == 1 and 0xA1 <= b[0] <= 0xDF, v)   # half-width katakana: one byte, half a cell
@@ -374,6 +431,56 @@ class RoundTrip(unittest.TestCase):
         line = arc.read(arc.by_name['scenario\\op1.txt']).decode('cp932').split('\r\n')[5]
         self.assertEqual(line, ''.join(m.get(c, c) for c in 'Tiếng Việt đẹp'))
 
+    def test_text_windows_draws_itself_gets_plain_letters(self):
+        # name-entry windows and the quit dialog use the system font: a stand-in would show as katakana
+        fill(self.sheet, self.filled, {
+            ('op1', 'line_no', 6): {'vi_text': 'Tiếng Việt đẹp'},
+            ('op_senntaku', 'category', 'input_prompt'): {'vi_text': 'Nhập tên của bạn'},
+            ('op_senntaku', 'category', 'input_caption'): {'vi_text': 'Đặt tên'},
+            ('System', 'key', 'STR'): {'vi_text': 'Thoát trò chơi?'},
+            ('System', 'key', 'CAPTION'): {'vi_text': 'Xác nhận'},
+        })
+        suggest = os.path.join(self.tmp, 'map.json')
+        code, text = run(applysheet.main, '--sheet', self.filled, '--game', self.game, '--suggest-map', suggest)
+        self.assertEqual(code, 0)
+        import json
+        m = json.loads(read_text(suggest, 'utf-8'))
+        self.assertEqual(sorted(m), sorted(set('ếệđẹ ')))        # only the story line needs stand-ins
+        code, text, out = self.apply('--map', suggest)
+        self.assertEqual(code, 0, text)
+        arc = ypf.Ypf(os.path.join(out, DATA, 'pac', 'scenario.ypf'))
+        first = arc.read(arc.by_name['scenario\\op_senntaku.txt']).decode('cp932').split('\r\n')[0]
+        self.assertEqual(first, '\\INPUT.G(103, "Nhap ten cua ban", "カレン", "Dat ten")')
+        ys = ypf.Ypf(os.path.join(out, DATA, 'pac', 'ysbin.ypf'))
+        y4 = [s for _, s in ystb.Ystb(ys.read(ys.by_name['ysbin\\yst00004.ybn']), KEY).strings()]
+        self.assertEqual(y4[-2:], ['Thoat tro choi?', 'Xac nhan'])
+        self.assertIn('accents removed', read_text(os.path.join(out, 'applysheet_report.csv'), 'utf-8-sig'))
+
+    def test_confirmation_dialogs_are_drawn_by_windows_and_take_plain_text(self):
+        # the message of a confirmation dialog ($T(13,..)) and its title bar are drawn with the system font
+        wb = load_workbook(self.sheet, read_only=True)
+        rows = list(wb['System'].iter_rows(values_only=True))
+        wb.close()
+        self.assertNotIn('confirm_caption', [r[1] for r in rows[1:]])      # this game has no such dialog script
+        build_ypf(os.path.join(self.game, DATA, 'pac', 'ysbin.ypf'), list(YSBIN.items()) + [('ysbin\\yst00007.ybn', dialog_ybn())])
+        sheet = os.path.join(self.tmp, 'sheet_dialog.xlsx')
+        code, _ = run(extractsheet.main, '--game', self.game, '--out', sheet)
+        self.assertEqual(code, 0)
+        wb = load_workbook(sheet, read_only=True)
+        rows = list(wb['System'].iter_rows(values_only=True))
+        wb.close()
+        self.assertEqual([(r[4], r[5]) for r in rows[1:] if r[1] == 'confirm_caption'], [('CAPTION', '確認')])
+        fill(sheet, self.filled, {('System', 'key', 'T(13,02)'): {'vi_text': 'Thoát trò chơi?'},
+                                  ('System', 'category', 'confirm_caption'): {'vi_text': 'Xác nhận'}})
+        code, text, out = self.apply()
+        self.assertEqual(code, 0, text)
+        ys = ypf.Ypf(os.path.join(out, DATA, 'pac', 'ysbin.ypf'))
+        y4 = [s for _, s in ystb.Ystb(ys.read(ys.by_name['ysbin\\yst00004.ybn']), KEY).strings()]
+        self.assertEqual(y4[1], 'Thoat tro choi?')
+        y7 = [s for _, s in ystb.Ystb(ys.read(ys.by_name['ysbin\\yst00007.ybn']), KEY).strings()]
+        self.assertEqual(y7, ['x', 'Xac nhan', 'メッセージ', 'Xac nhan'])       # every place that sets the title
+        self.assertIn('accents removed', read_text(os.path.join(out, 'applysheet_report.csv'), 'utf-8-sig'))
+
     def test_suggest_map_can_use_kanji_only(self):
         fill(self.sheet, self.filled, {('op1', 'line_no', 6): {'vi_text': 'Tiếng Việt đẹp'}})
         suggest = os.path.join(self.tmp, 'map.json')
@@ -383,6 +490,119 @@ class RoundTrip(unittest.TestCase):
         import json
         for v in json.loads(read_text(suggest, 'utf-8')).values():
             self.assertEqual(len(v.encode('cp932')), 2, v)
+
+    def test_spaces_and_punctuation_get_stand_ins_but_inline_codes_stay(self):
+        # The game's lexer cuts a story line at a space, comma ..., and the player sees only the first word.
+        # So the map covers those too - but never inside an inline code (\TXSG(101) must stay readable).
+        import json
+        line = 'Hello, world! \\rToday \\TXSG(101)'
+        fill(self.sheet, self.filled, {('op1', 'line_no', 4): {'vi_text': line}, ('op1', 'line_no', 6): {'vi_text': 'Tiếng Việt'}})
+        suggest = os.path.join(self.tmp, 'map.json')
+        code, text = run(applysheet.main, '--sheet', self.filled, '--game', self.game, '--suggest-map', suggest)
+        self.assertEqual(code, 0)
+        m = json.loads(read_text(suggest, 'utf-8'))
+        self.assertTrue({' ', ',', '!', 'ế', 'ệ'} <= set(m), sorted(m))
+        self.assertNotIn('\\', m)
+        self.assertIn('spaces and punctuation marks', text)
+        code, text, out = self.apply('--map', suggest)
+        self.assertEqual(code, 0, text)
+        self.assertNotIn('would cut', text)
+        arc = ypf.Ypf(os.path.join(out, DATA, 'pac', 'scenario.ypf'))
+        s = arc.read(arc.by_name['scenario\\op1.txt']).decode('cp932').split('\r\n')
+        sp = m[' ']
+        expect = ''.join(m.get(c, c) for c in 'Hello, world! ') + '\\r' + sp + 'Today' + sp + '\\TXSG(101)'
+        self.assertEqual(s[3], 'ウィリアム「' + expect + '」')
+        self.assertEqual(s[5], ''.join(m.get(c, c) for c in 'Tiếng Việt'))
+        for ln in (3, 5):
+            body = applysheet.ysheet.CODE.sub('', s[ln])
+            self.assertEqual([c for c in body if applysheet.separator(c)], [], s[ln])   # nothing the lexer would cut at
+
+    def test_a_line_with_a_space_that_is_not_in_the_map_is_reported(self):
+        import json
+        fill(self.sheet, self.filled, {('op1', 'line_no', 6): {'vi_text': 'Tiếng Việt'}})
+        suggest = os.path.join(self.tmp, 'map.json')
+        run(applysheet.main, '--sheet', self.filled, '--game', self.game, '--suggest-map', suggest)
+        m = json.loads(read_text(suggest, 'utf-8'))
+        del m[' ']
+        short = os.path.join(self.tmp, 'short.json')
+        with open(short, 'w', encoding='utf-8') as f:
+            json.dump(m, f, ensure_ascii=False)
+        code, text, out = self.apply('--map', short)
+        self.assertEqual(code, 0, text)
+        self.assertIn('WARNING: 1 story line(s)', text)
+        self.assertIn("would cut the line at ' '", read_text(os.path.join(out, 'applysheet_report.csv'), 'utf-8-sig'))
+
+    def test_map_validation(self):
+        import json
+        for bad in ({'\\': 'ｱ'}, {'ế': ' '}, {'ế': ','}, {'ế': 'Ế'}, {'ế': 'ｱ', 'ệ': 'ｱ'}, {'ế': 'ab'}):
+            path = os.path.join(self.tmp, 'bad.json')
+            with open(path, 'w', encoding='utf-8') as f:
+                json.dump(bad, f, ensure_ascii=False)
+            with self.assertRaises(SystemExit, msg=str(bad)):
+                applysheet.load_map(path)
+        good = os.path.join(self.tmp, 'good.json')
+        with open(good, 'w', encoding='utf-8') as f:
+            json.dump({'ế': 'ｱ', ' ': 'ｲ', ',': '丱'}, f, ensure_ascii=False)
+        self.assertEqual(applysheet.load_map(good), {'ế': 'ｱ', ' ': 'ｲ', ',': '丱'})
+
+    def add_lexer(self):
+        """Put a script with the scenario lexer's expressions into the scratch game's ysbin.ypf."""
+        build_ypf(os.path.join(self.game, DATA, 'pac', 'ysbin.ypf'), list(YSBIN.items()) + [('ysbin\\yst00006.ybn', lexer_ybn())])
+
+    def suggest_map(self, text='Tiếng Việt đẹp'):
+        fill(self.sheet, self.filled, {('op1', 'line_no', 6): {'vi_text': text}})
+        suggest = os.path.join(self.tmp, 'map.json')
+        code, _ = run(applysheet.main, '--sheet', self.filled, '--game', self.game, '--suggest-map', suggest)
+        self.assertEqual(code, 0)
+        return suggest
+
+    def test_lexer_is_extended_when_the_map_has_half_width_stand_ins(self):
+        self.add_lexer()
+        code, text, out = self.apply('--map', self.suggest_map())
+        self.assertEqual(code, 0, text)
+        self.assertIn('lexer: 3 expression(s) extended', text)
+        ys = ypf.Ypf(os.path.join(out, DATA, 'pac', 'ysbin.ypf'))
+        z = ystb.Ystb(ys.read(ys.by_name['ysbin\\yst00006.ybn']), KEY)
+        self.assertTrue(lexfix.is_patched(z))
+        # the patched expressions accept half-width katakana, and still decide everything else as before
+        start, inside = z.token(0), z.token(4)
+        self.assertEqual(z.token(5), inside)
+        for lead, low, is_start, is_inside in ((0x82, 0xA0, 1, 1), (0, 0xB1, 1, 1), (0, 0xA1, 1, 1), (0, 0xDF, 1, 1),
+                                               (0, 0x61, 0, 1), (0, 0x20, 0, 0), (0, 0x2C, 0, 0), (0, 0xA0, 0, 0), (0, 0xE0, 0, 0)):
+            env = lexer_env(lead, low)
+            self.assertEqual(bool(rpn(start, env)), bool(is_start), (hex(lead), hex(low)))
+            self.assertEqual(bool(rpn(inside, env)), bool(is_inside), (hex(lead), hex(low)))
+        # jumps keep their target instruction and still point at the data that follows them
+        self.assertEqual([z.args[k][2] for k in (1, 2, 6, 7)], [JUMP] * 4)
+        self.assertEqual([z.args[k][3] for k in (1, 2)], [z.args[3][3]] * 2)
+        self.assertEqual([z.args[k][3] for k in (6, 7)], [z.args[5][3] + z.args[5][2]] * 2)
+        # the original game keeps the original expressions
+        orig = ystb.Ystb(ypf.Ypf(os.path.join(self.game, DATA, 'pac', 'ysbin.ypf')).read(
+            ypf.Ypf(os.path.join(self.game, DATA, 'pac', 'ysbin.ypf')).by_name['ysbin\\yst00006.ybn']), KEY)
+        self.assertFalse(lexfix.is_patched(orig))
+        self.assertEqual(rpn(orig.token(0), lexer_env(0, 0xB1)), 0)
+
+    def test_no_lexfix_leaves_the_lexer_alone(self):
+        self.add_lexer()
+        code, text, out = self.apply('--map', self.suggest_map(), '--no-lexfix')
+        self.assertEqual(code, 0, text)
+        self.assertNotIn('lexer:', text)
+        self.assertFalse(os.path.exists(os.path.join(out, DATA, 'pac', 'ysbin.ypf')))     # nothing else changed it
+        self.assertIn('--no-lexfix', read_text(os.path.join(out, 'applysheet_report.csv'), 'utf-8-sig'))
+
+    def test_a_missing_lexer_is_reported_and_a_map_without_half_width_needs_none(self):
+        suggest = self.suggest_map()
+        code, text, out = self.apply('--map', suggest)       # half-width stand-ins, no lexer script in this game
+        self.assertEqual(code, 0, text)
+        self.assertIn('scenario lexer was not found', read_text(os.path.join(out, 'applysheet_report.csv'), 'utf-8-sig'))
+        shutil.rmtree(out)
+        self.add_lexer()
+        code, text = run(applysheet.main, '--sheet', self.filled, '--game', self.game, '--suggest-map',
+                         os.path.join(self.tmp, 'kanji.json'), '--no-halfwidth')
+        code, text, out = self.apply('--map', os.path.join(self.tmp, 'kanji.json'))   # kanji only: the lexer is fine as it is
+        self.assertEqual(code, 0, text)
+        self.assertNotIn('lexer', text)
+        self.assertFalse(os.path.exists(os.path.join(out, DATA, 'pac', 'ysbin.ypf')))
 
     def test_font_option_renames_the_default_face_everywhere(self):
         fill(self.sheet, self.filled, {('op1', 'line_no', 6): {'vi_text': 'x'}})
@@ -408,6 +628,29 @@ class RoundTrip(unittest.TestCase):
         fill(self.sheet, self.filled, {('op1', 'line_no', 6): {'vi_text': 'x'}})
         code, text = run(applysheet.main, '--sheet', self.filled, '--game', self.game, '--out', self.game, '--apply')
         self.assertNotEqual(code, 0)
+
+
+class LexFixTests(unittest.TestCase):
+    def test_find_and_patch_the_three_expressions(self):
+        y = ystb.Ystb(lexer_ybn(), KEY)
+        self.assertEqual(lexfix.find(y), ([0], [4, 5]))
+        self.assertFalse(lexfix.is_patched(y))
+        self.assertEqual(lexfix.patch({'yst00006': y}), 3)
+        z = ystb.Ystb(y.to_bytes(), KEY)
+        self.assertTrue(lexfix.is_patched(z))
+        self.assertEqual(len(z.insts), len(y.insts))
+        self.assertEqual(len(z.args), len(y.args))
+
+    def test_nothing_is_changed_unless_both_kinds_are_found(self):
+        only_start = ystb.Ystb(build_ybn([(44, [(0, 1, lexfix.word_start(lexfix.AC0)), (0, 0, None), (0, 0, None)])]), KEY)
+        self.assertEqual(lexfix.patch({'a': only_start}), 0)
+        self.assertEqual(only_start.new, {})
+        other = ystb.Ystb(YSBIN['ysbin\\yst00001.ybn'], KEY)       # a script without the lexer's expressions
+        self.assertEqual(lexfix.find(other), ([], []))
+        self.assertEqual(lexfix.patch({'a': other}), 0)
+        # the same expressions with other variable numbers are another lexer: not touched
+        odd = lexfix.word_start(lexfix.AC0 + 1)
+        self.assertEqual(lexfix.find(ystb.Ystb(build_ybn([(44, [(0, 1, odd), (0, 0, None), (0, 0, None)])]), KEY)), ([], []))
 
 
 def tiny_font(path, upm, glyphs):
@@ -446,7 +689,7 @@ class FontTests(unittest.TestCase):
         with open(mp, 'w', encoding='utf-8') as f:
             json.dump(mapping, f, ensure_ascii=False)
         d = dict(map=mp, latin=latin, japanese=jp, japanese_index=0, game=None, name='Test Face', scale=0.94, ascent=750,
-                 out=os.path.join(tmp, 'out.ttf'))
+                 proportional=False, tracking=0, widths=os.path.join(tmp, 'out.widths.json'), out=os.path.join(tmp, 'out.ttf'))
         d.update(kw)
         return argparse.Namespace(**d)
 
@@ -491,6 +734,300 @@ class FontTests(unittest.TestCase):
             tiny_font(jp, 1000, {0x3042: (1000, (50, -100, 950, 850))})
             with self.assertRaises(SystemExit):
                 buildfont.build(self.args(tmp, latin, jp, {'ế': 'ｱ'}))
+
+    def test_proportional_font_keeps_natural_widths_and_writes_them_for_the_exe_patch(self):
+        import json
+        from fontTools.ttLib import TTFont
+        with tempfile.TemporaryDirectory() as tmp:
+            latin, jp = os.path.join(tmp, 'latin.ttf'), os.path.join(tmp, 'jp.ttf')
+            tiny_font(latin, 1000, {0x20: (250, (0, 0, 1, 1)), 0x61: (500, (50, 0, 450, 400)),
+                                    0x6D: (800, (50, 0, 750, 400)), 0x1EBF: (500, (50, 0, 450, 600))})
+            tiny_font(jp, 1000, {0x3042: (1000, (50, -100, 950, 850))})
+            a = self.args(tmp, latin, jp, {'ế': 'ｱ', ' ': 'ｲ'}, proportional=True, scale=1.0)
+            font, stand, notes, missing = buildfont.build(a)
+            f = TTFont(a.out)
+            cm, hm = f.getBestCmap(), f['hmtx']
+            # no cell: every Latin letter keeps its own advance, the stand-ins take the advance of the letter they stand for
+            self.assertEqual([hm[cm[c]][0] for c in (0x20, 0x61, 0x6D, 0xFF71, 0xFF72)], [250, 500, 800, 500, 250])
+            self.assertEqual(hm[cm[0x3042]][0], 1000)                  # kana stay a whole cell
+            with open(a.widths, encoding='utf-8') as fh:
+                w = json.load(fh)
+            # pixels/16 at the 23 px reference size, keyed by the Shift-JIS code the game stores
+            self.assertEqual((w['ref'], w['unit']), (23, 16))
+            self.assertEqual(w['single'], {'32': 92, '97': 184, '109': 294, '177': 184, '178': 92})
+            self.assertEqual(sorted(w['blank']), [32, 178])             # the space and its stand-in have no ink
+
+    def test_the_fixed_cell_build_writes_no_widths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            latin, jp = os.path.join(tmp, 'latin.ttf'), os.path.join(tmp, 'jp.ttf')
+            tiny_font(latin, 1000, {0x61: (500, (50, 0, 450, 400))})
+            tiny_font(jp, 1000, {0x3042: (1000, (50, -100, 950, 850))})
+            a = self.args(tmp, latin, jp, {})
+            buildfont.build(a)
+            self.assertFalse(os.path.exists(a.widths))
+
+
+def widths_json(path, single, double=None, blank=(), ref=23):
+    import json
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump({'ref': ref, 'unit': 16, 'font': 'T', 'single': {str(k): v for k, v in single.items()},
+                   'double': {str(k): v for k, v in (double or {}).items()}, 'blank': list(blank)}, f)
+
+
+class LineWrapTests(unittest.TestCase):
+    SPACE = 'ｱ'                                   # the stand-in the game stores a space as (cp932 0xB1)
+
+    def wrapper(self, **kw):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = os.path.join(tmp, 'w.json')
+            # every letter 10 px wide, the space 5 px; a full-width character is 23 px on the grid and 20 px drawn
+            single = {c: 160 for c in list(range(0x41, 0x5B)) + list(range(0x61, 0x7B))}
+            single[0xB1] = 80
+            widths_json(p, single, {0x82A0: 320}, blank=[0xB1])
+            return linewrap.Wrapper(p, self.SPACE, **kw)
+
+    def lines(self, text):
+        return text.split('\\r')
+
+    def test_a_short_line_is_left_alone(self):
+        w = self.wrapper()
+        s = 'Hello' + self.SPACE + 'world'
+        self.assertEqual(w.wrap(s), s)
+        self.assertEqual(w.breaks, 0)
+
+    def test_the_break_goes_before_the_space_that_ends_a_line_and_the_next_word_keeps_a_joiner(self):
+        w = self.wrapper(grid_px=120, prop_px=100)
+        text = self.SPACE.join(['abcd'] * 5)          # each word 40 px drawn (44 on the grid), a space 5 px (11 on the grid)
+        out = w.wrap(text)
+        self.assertEqual(out, 'abcd' + self.SPACE + 'abcd' + '\\r' + self.SPACE + 'abcd' + self.SPACE + 'abcd' + '\\r' + self.SPACE + 'abcd')
+        self.assertEqual(w.breaks, 2)
+        # every line fits the limit it was cut for (the joiner after \r takes no room: exepatch.py)
+        for line in self.lines(out):
+            self.assertLessEqual(sum(w.char(c)[1] for c in line), 100, line)
+
+    def test_the_grid_limit_counts_eleven_pixels_for_a_space_even_when_it_is_drawn_narrower(self):
+        w = self.wrapper(grid_px=100, prop_px=1000)
+        # 4 + 4 letters + a space is 44 + 11 + 44 = 99 on the grid: fits; one more letter does not
+        self.assertEqual(w.wrap('abcd' + self.SPACE + 'abcd'), 'abcd' + self.SPACE + 'abcd')
+        self.assertIn('\\r', w.wrap('abcd' + self.SPACE + 'abcde'))
+
+    def test_indent_a_hard_break_and_a_filled_in_name(self):
+        w = self.wrapper(grid_px=100, prop_px=100)
+        s = 'abcd' + self.SPACE + 'abcd'
+        self.assertIn('\\r', w.wrap(s, indent=30))                # 85 px of text no longer fits in 70
+        hard = 'abcd\\r' + self.SPACE + 'abcd'
+        self.assertEqual(w.wrap(hard), hard)                      # a break the translator wrote stays; both halves fit
+        w = self.wrapper(grid_px=100, prop_px=100, unknown_px=88)
+        out = w.wrap('ab' + self.SPACE + '\\TXSG(101)' + self.SPACE + 'ab')
+        self.assertIn('\\r', out)                                 # a name is counted as 88 px
+        self.assertIn('\\TXSG(101)', out)
+
+    def test_a_word_that_does_not_start_with_a_letter_needs_no_joiner(self):
+        w = self.wrapper(grid_px=60, prop_px=60)
+        # the engine reads a macro name up to the first character that is not a letter or '.': '(' ends it by itself
+        self.assertEqual(w.wrap('abcd' + self.SPACE + '(abc)'), 'abcd\\r(abc)')
+        self.assertEqual(w.wrap('abcd' + self.SPACE + 'abc.'), 'abcd\\r' + self.SPACE + 'abc.')
+
+
+def fake_exe(enum_calls=2, overlay=b'', imports=('LoadLibraryA', 'GetProcAddress', 'EnumFontFamiliesExA'), hooks=True):
+    """A 32-bit PE with the two hook sites at the addresses exepatch.py looks for, an import table, and
+    `enum_calls` calls to EnumFontFamiliesExA. Returns (bytes, import slot addresses by name, call sites)."""
+    base, text_va, text_size, idata_va = 0x400000, 0x1000, 0x30000, 0x31000
+    raw_text, raw_idata = 0x400, 0x400 + text_size
+    img = bytearray(raw_idata + 0x1000)
+    img[:2] = b'MZ'
+    struct.pack_into('<I', img, 0x3C, 0x80)
+    pe = 0x80
+    img[pe:pe + 4] = b'PE\0\0'
+    struct.pack_into('<HHIIIHH', img, pe + 4, 0x14C, 2, 0, 0, 0, 0xE0, 0x102)
+    opt = pe + 24
+    struct.pack_into('<H', img, opt, 0x10B)
+    struct.pack_into('<I', img, opt + 28, base)
+    struct.pack_into('<II', img, opt + 32, 0x1000, 0x200)
+    struct.pack_into('<I', img, opt + 56, idata_va + 0x1000)      # SizeOfImage
+    struct.pack_into('<I', img, opt + 60, 0x400)                  # SizeOfHeaders
+    struct.pack_into('<II', img, opt + 96 + 8, idata_va, 0x100)   # import directory
+    sec = opt + 0xE0
+    img[sec:sec + 8] = b'.text'.ljust(8, b'\0')
+    struct.pack_into('<IIII', img, sec + 8, text_size, text_va, text_size, raw_text)
+    sec += 40
+    img[sec:sec + 8] = b'.idata'.ljust(8, b'\0')
+    struct.pack_into('<IIII', img, sec + 8, 0x1000, idata_va, 0x1000, raw_idata)
+    # import table: one DLL; hint/name entries at +0x340
+    d = raw_idata
+    struct.pack_into('<IIIII', img, d, idata_va + 0x100, 0, 0, idata_va + 0x300, idata_va + 0x200)
+    img[d + 0x300:d + 0x300 + 13] = b'KERNEL32.dll\0'
+    slots, name_off = {}, 0x340
+    for i, name in enumerate(imports):
+        struct.pack_into('<I', img, d + 0x100 + 4 * i, idata_va + name_off)
+        struct.pack_into('<I', img, d + 0x200 + 4 * i, idata_va + name_off)
+        img[d + name_off + 2:d + name_off + 2 + len(name) + 1] = name.encode() + b'\0'
+        slots[name] = base + idata_va + 0x200 + 4 * i
+        name_off += 2 + len(name) + 1 + 1
+    if hooks:
+        for va, b in ((exepatch.HOOK1, exepatch.HOOK1_BYTES), (exepatch.HOOK2, exepatch.HOOK2_BYTES)):
+            o = raw_text + va - base - text_va
+            img[o:o + len(b)] = b
+    sites = []
+    if 'EnumFontFamiliesExA' in slots:
+        for i in range(enum_calls):
+            va = base + text_va + 0x4000 + 0x1000 * i
+            o = raw_text + va - base - text_va
+            img[o:o + 6] = b'\xff\x15' + struct.pack('<I', slots['EnumFontFamiliesExA'])
+            sites.append(va)
+    return bytes(img) + overlay, slots, sites
+
+
+class ExePatchTests(unittest.TestCase):
+    def setUp(self):
+        self.single = {0x61: 184, 0x6D: 294, 0xB1: 92 | 0x8000}
+        self.double = {0x82A0: 368}
+
+    def rel(self, data, site, kind):
+        """The 32-bit target of the jump/call at `site` (kind: opcode byte), as a virtual address."""
+        pe = exepatch.Pe(data)
+        o = pe.off(site)
+        self.assertEqual(data[o], kind, hex(site))
+        return site + 5 + struct.unpack_from('<i', data, o + 1)[0]
+
+    def test_the_assembler_encodes_the_instructions_the_hooks_replace(self):
+        a = exepatch.Asm(0x1000)
+        a.mov(exepatch.M(exepatch.ESP, disp=0x58), exepatch.EAX)
+        a.mov(exepatch.EDX, exepatch.M(exepatch.ESP, disp=0x5C))
+        self.assertEqual(bytes(a.b), exepatch.HOOK1_BYTES)
+        a = exepatch.Asm(0x1000)
+        a.add(exepatch.M(exepatch.ESP, disp=0x58), exepatch.EAX)
+        a.movzx_b(exepatch.ESI, exepatch.M(exepatch.EBP, exepatch.EDI, 1))
+        self.assertEqual(bytes(a.b), exepatch.HOOK2_BYTES)
+        a = exepatch.Asm(0x1000)
+        a.mov(exepatch.ECX, exepatch.at(0x5B8624))
+        a.mov(exepatch.EAX, exepatch.M(index=exepatch.ECX, scale=4, disp=0x5B8604))
+        a.xor(exepatch.EAX, exepatch.EAX)
+        a.ret()
+        self.assertEqual(bytes(a.b), bytes.fromhex('8b0d24865b00 8b048d04865b00 31c0 c3'))
+
+    def test_labels_are_resolved_forwards_and_backwards(self):
+        a = exepatch.Asm(0x1000)
+        a.label('top')
+        a.jmp('end')
+        a.nop()
+        a.label('end')
+        a.jcc(exepatch.JE, 'top')
+        a.ret()
+        code = a.finish()
+        self.assertEqual(code[:6], bytes.fromhex('e901000000 90'))                      # jmp +1 over the nop
+        self.assertEqual(code[6:8], b'\x0f\x84')
+        self.assertEqual(struct.unpack_from('<i', code, 8)[0], 0x1000 - (0x1000 + 12))   # je back to 'top'
+
+    def test_widths_are_read_with_the_blank_flag_and_checked(self):
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            p = os.path.join(tmp, 'w.json')
+            widths_json(p, {97: 184, 177: 92}, {33440: 368}, blank=[177])
+            single, double = exepatch.load_widths(p)
+            self.assertEqual(single, {97: 184, 177: 92 | 0x8000})
+            self.assertEqual(double, {33440: 368})
+            widths_json(p, {97: 184}, ref=24)
+            with self.assertRaises(exepatch.PatchError):
+                exepatch.load_widths(p)
+            widths_json(p, {97: 0x8000})
+            with self.assertRaises(exepatch.PatchError):
+                exepatch.load_widths(p)
+            widths_json(p, {97: 184}, {0x1234: 200})
+            with self.assertRaises(exepatch.PatchError):
+                exepatch.load_widths(p)
+            widths_json(p, {97: 184}, {0x8140 + i: 200 for i in range(exepatch.KTAB_MAX + 1)})
+            with self.assertRaises(exepatch.PatchError):
+                exepatch.load_widths(p)
+
+    def test_patch_adds_a_section_and_hooks_the_two_sites(self):
+        data, slots, sites = fake_exe()
+        new, code, labels = exepatch.patch(data, self.single, self.double)
+        pe = exepatch.Pe(new)
+        self.assertEqual([s[0] for s in pe.secs], [b'.text', b'.idata', b'.vnfix'])
+        name, va, vs, rp, rs = pe.secs[2]
+        self.assertEqual(va, 0x32000)                                   # right after the last section
+        self.assertEqual(pe.image_size, 0x33000)
+        self.assertEqual(len(new), rp + rs)
+        self.assertEqual(rs % 0x200, 0)
+        self.assertEqual(struct.unpack_from('<I', new, pe.opt + 32 + 0)[0], 0x1000)
+        base = pe.base
+        self.assertEqual(self.rel(new, exepatch.HOOK1, 0xE9), labels['hook1'])
+        self.assertEqual(self.rel(new, exepatch.HOOK2, 0xE9), labels['hook2'])
+        self.assertGreaterEqual(labels['hook1'], base + va)
+        self.assertLess(labels['hook2'], base + va + exepatch.CODE_SIZE)
+        # the bytes the jump does not need are nops, so the next instruction starts where it did
+        self.assertEqual(new[pe.off(exepatch.HOOK1) + 5:pe.off(exepatch.HOOK1) + 8], b'\x90' * 3)
+        self.assertEqual(new[pe.off(exepatch.HOOK2) + 5:pe.off(exepatch.HOOK2) + 9], b'\x90' * 4)
+        # no font file: the font listing is not touched
+        for s in sites:
+            self.assertEqual(new[pe.off(s):pe.off(s) + 2], b'\xff\x15')
+        sec = new[rp:rp + rs]
+        self.assertEqual(struct.unpack_from('<H', sec, exepatch.TAB1 + 2 * 0x61)[0], 184)
+        self.assertEqual(struct.unpack_from('<H', sec, exepatch.TAB1 + 2 * 0xB1)[0], 92 | 0x8000)
+        self.assertEqual(struct.unpack_from('<I', sec, exepatch.KTAB)[0], 1)
+        self.assertEqual(struct.unpack_from('<I', sec, exepatch.KTAB + 4)[0], 0x82A0 | 368 << 16)
+        # every line slot starts out unused
+        self.assertEqual(struct.unpack_from('<I', sec, exepatch.STATE + 24 * 5)[0], 0x80000000)
+        # the original file is not changed
+        self.assertEqual(exepatch.Pe(data).image_size, 0x32000)
+
+    def test_a_private_font_hooks_every_font_listing_call(self):
+        data, slots, sites = fake_exe(enum_calls=2)
+        new, code, labels = exepatch.patch(data, self.single, self.double, font_file='VNMinchoP.ttf')
+        pe = exepatch.Pe(new)
+        for s in sites:
+            self.assertEqual(self.rel(new, s, 0xE8), labels['hook3'])
+            self.assertEqual(new[pe.off(s) + 5], 0x90)                  # the 6-byte call became call + nop
+        name, va, vs, rp, rs = pe.secs[2]
+        sec = new[rp:rp + rs]
+        self.assertEqual(sec[exepatch.STRS:exepatch.STRS + 10], b'gdi32.dll\0')
+        self.assertEqual(sec[exepatch.STRS + 16:exepatch.STRS + 35], b'AddFontResourceExA\0')
+        self.assertEqual(sec[exepatch.STRS + 48:exepatch.STRS + 48 + 14], b'VNMinchoP.ttf\0')
+        # the code that was added is bigger with the font loader but still fits its part of the section
+        plain = exepatch.patch(data, self.single, self.double)[1]
+        self.assertGreater(len(code), len(plain))
+        self.assertLessEqual(len(code), exepatch.CODE_SIZE)
+
+    def test_an_exe_that_is_not_the_expected_build_is_refused(self):
+        data, slots, sites = fake_exe()
+        new = exepatch.patch(data, self.single, self.double)[0]
+        for bad, what in ((new, 'already patched'), (fake_exe(hooks=False)[0], 'other build'),
+                          (fake_exe(overlay=b'SIGN')[0], 'a signature after the last section'),
+                          (b'MZ' + bytes(100), 'not a PE')):
+            with self.assertRaises(exepatch.PatchError, msg=what):
+                exepatch.patch(bad, self.single, self.double)
+        with self.assertRaises(exepatch.PatchError):                    # a font file needs the imports it loads with
+            exepatch.patch(fake_exe(imports=('LoadLibraryA',))[0], self.single, self.double, font_file='F.ttf')
+        with self.assertRaises(exepatch.PatchError):                    # and a call to patch
+            exepatch.patch(fake_exe(enum_calls=0)[0], self.single, self.double, font_file='F.ttf')
+
+    def test_main_never_overwrites_the_original(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe, w, out = (os.path.join(tmp, n) for n in ('game.exe', 'w.json', 'out', ))
+            with open(exe, 'wb') as f:
+                f.write(fake_exe()[0])
+            widths_json(w, {97: 184}, {33440: 368})
+            with self.assertRaises(SystemExit):
+                exepatch.main(['--exe', exe, '--widths', w, '--out', exe])
+            code, text = run(exepatch.main, '--exe', exe, '--widths', w, '--out', os.path.join(out, 'game.exe'),
+                             '--font-file', 'VNMinchoP.ttf')
+            self.assertEqual(code, 0)
+            self.assertIn('private font VNMinchoP.ttf', text)
+            with open(os.path.join(out, 'game.exe'), 'rb') as f:
+                self.assertEqual(len(exepatch.Pe(f.read()).secs), 3)
+
+    def test_the_added_code_decodes_completely(self):
+        try:
+            import capstone
+        except ImportError:
+            self.skipTest('capstone is not installed')
+        data, slots, sites = fake_exe()
+        for font in (None, 'VNMinchoP.ttf'):
+            new, code, labels = exepatch.patch(data, self.single, self.double, font)
+            md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32)
+            n = sum(i.size for i in md.disasm(code, min(labels.values())))
+            self.assertEqual(n, len(code), font)            # no byte of the code is left over or misread
 
 
 if __name__ == '__main__':

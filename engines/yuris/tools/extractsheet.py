@@ -21,8 +21,11 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
+import ystb
 import ysheet
 from ysheet import STORY_COLS, clean
+
+CONFIRM_CAPTION = '確認'   # the title bar the engine's confirmation dialogs share (compiled scripts only)
 
 HEAD_FILL = PatternFill('solid', fgColor='DDE6F0')
 VI_FILL = PatternFill('solid', fgColor='FFF9E5')
@@ -144,6 +147,13 @@ def collect(game):
         if m:
             sysrow('exit_dialog', 'quit dialog (engine)', ln, 'STR', m.group(1))
             sysrow('exit_dialog', 'quit dialog (engine)', ln, 'CAPTION', m.group(2), 'title bar of the quit dialog')
+    # the title bar of the confirmation dialogs lives only in the compiled scripts
+    arc = game.archive('ysbin')
+    raw = {e.name: arc.read(e) for e in arc.entries}
+    key = ystb.find_key(raw.values())
+    if any(ystb.Ystb(d, key).dialog_strings(CONFIRM_CAPTION) for d in raw.values() if d[:4] == b'YSTB'):
+        sysrow('confirm_caption', 'confirmation dialogs', '', 'CAPTION', CONFIRM_CAPTION,
+               'title bar of every confirmation dialog (drawn by Windows: write it in English)')
 
     return {'names': names, 'speaker_count': speaker_count, 'story': story_tabs, 'bonus': bonus_tabs,
             'gloss': gloss, 'tips_refs': tips_refs, 'system': system, 'stats': stats}
