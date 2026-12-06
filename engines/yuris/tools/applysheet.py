@@ -592,6 +592,43 @@ def game_chars(game, ybn):
     return used
 
 
+# Half-width katakana are single bytes in Shift-JIS (0xA1-0xDF), so the engine gives them a
+# half-width cell, like a Latin letter. They make the best stand-ins for frequent letters. The
+# order puts the ones a line-breaking rule could treat specially (punctuation, voiced marks) last.
+HALF_ORDER = (list(range(0xB1, 0xDE)) + list(range(0xA6, 0xB1)) + [0xDE, 0xDF] + list(range(0xA1, 0xA6)))
+OLD_FONT = 'ＭＳ 明朝'   # the game's default face name, "ＭＳ 明朝"
+
+
+def spare_halfwidth(used):
+    """Half-width katakana that appear nowhere in the game's text, best stand-ins first."""
+    out = []
+    for b in HALF_ORDER:
+        c = bytes([b]).decode('cp932')
+        if c not in used:
+            out.append(c)
+    return out
+
+
+def apply_font(ybn, name, rep):
+    """Point every place that sets the default font at `name` (a face installed in Windows)."""
+    try:
+        name.encode('cp932')
+    except UnicodeEncodeError:
+        raise SystemExit('--font: "%s" cannot be stored in Shift-JIS; use a plain ASCII name' % name)
+    n = 0
+    for script, S in ybn.strs.items():
+        for ai, s in S:
+            if s == OLD_FONT:
+                err = ybn.set(script, ai, name)
+                if err:
+                    rep.add('problem', script, ai, 'font', err)
+                else:
+                    n += 1
+    if not n:
+        rep.add('warning', '', '', 'font', 'no string "%s" found: the game may name its font elsewhere' % OLD_FONT)
+    return n
+
+
 def spare_kanji(used):
     """Level-2 kanji that appear nowhere in the game's text, in Shift-JIS order."""
     out = []
@@ -669,6 +706,8 @@ def main(argv=None):
     ap.add_argument('--apply', action='store_true', help='write the files (default is a dry run)')
     ap.add_argument('--map', help='JSON {"char": "replacement"} for characters Shift-JIS cannot hold')
     ap.add_argument('--suggest-map', metavar='FILE', help='write a suggested map for the unencodable characters of the sheet, then stop')
+    ap.add_argument('--no-halfwidth', action='store_true', help='with --suggest-map: use kanji only, no half-width katakana')
+    ap.add_argument('--font', metavar='NAME', help='face name the game should use instead of "MS Mincho" (a font installed in Windows, plain ASCII)')
     ap.add_argument('--report', help='CSV of skipped rows and warnings (default: <out>/applysheet_report.csv with --apply)')
     ap.add_argument('--newline', metavar='CODE', help='what a line break typed inside a vi_text cell becomes, e.g. "\\r"')
     ap.add_argument('--strict', action='store_true', help='write nothing unless every filled row can be applied')
@@ -691,16 +730,24 @@ def main(argv=None):
     apply_names(ybn, tabs, enc, rep, nl, speaker_vi)
     apply_system(ybn, tabs, enc, rep, nl)
     texts = apply_textfiles(game, tabs, enc, rep)
+    if a.font:
+        print('font: %d place(s) now name "%s"' % (apply_font(ybn, a.font, rep), a.font))
 
     if a.suggest_map:
         used = game_chars(game, ybn)
-        spare = spare_kanji(used)
         bad = [c for c, _ in sorted(enc.bad.items(), key=lambda kv: (-kv[1], kv[0])) if c not in enc.map]
-        if len(bad) > len(spare):
-            raise SystemExit('%d characters to map, only %d unused kanji available' % (len(bad), len(spare)))
+        half = [] if a.no_halfwidth else spare_halfwidth(used)
+        spare = spare_kanji(used)
+        if len(bad) > len(half) + len(spare):
+            raise SystemExit('%d characters to map, only %d unused stand-ins available' % (len(bad), len(half) + len(spare)))
+        # the most frequent characters take the half-width cells, the rest take kanji
+        subs = half[:len(bad)] + spare[:max(0, len(bad) - len(half))]
         with open(a.suggest_map, 'w', encoding='utf-8') as f:
-            json.dump(dict(zip(bad, spare)), f, ensure_ascii=False, indent=1)
-        print('%d characters need a replacement; suggestions (unused kanji) written to %s' % (len(bad), a.suggest_map))
+            json.dump(dict(zip(bad, subs)), f, ensure_ascii=False, indent=1)
+        nh = min(len(bad), len(half))
+        print('%d characters need a replacement; suggestions written to %s' % (len(bad), a.suggest_map))
+        print('  %d most frequent -> half-width katakana (%.1f%% of the occurrences), %d -> unused kanji' % (
+            nh, 100.0 * sum(enc.bad[c] for c in bad[:nh]) / max(1, sum(enc.bad[c] for c in bad)), len(bad) - nh))
         return 0
     if enc.map:
         used = game_chars(game, ybn)
@@ -757,6 +804,14 @@ def main(argv=None):
         with open(dst, 'wb') as f:
             f.write(data)
         wrote.append(('text', game.rel(p)))
+    ours = {os.path.normcase(os.path.join(out, rel)) for _, rel in wrote}
+    stale = sorted(os.path.relpath(os.path.join(r, n), out) for r, _, ns in os.walk(out) for n in ns
+                   if os.path.normcase(os.path.join(r, n)) not in ours and not n.lower().endswith('.csv'))
+    if stale:
+        print('WARNING: %s already held file(s) this run did not write, left over from an earlier run; '
+              'do not install them with this patch:' % out)
+        for rel in stale:
+            print('   ' + rel)
     bad = verify(game, out, [w for w in wrote if w[0] != 'text'], scenario_text, ybn_new, ybn, expect,
                  sorted(ysheet.load_names(game), key=len, reverse=True), rep)
     report = a.report or os.path.join(out, 'applysheet_report.csv')

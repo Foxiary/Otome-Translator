@@ -12,6 +12,7 @@ tools/ystb.py          read / patch the compiled scripts (.ybn) inside ysbin.ypf
 tools/ysheet.py        what the sheet is made of (shared by the two tools below)
 tools/extractsheet.py  game  -> translation sheet (.xlsx)
 tools/applysheet.py    filled sheet -> patched game files
+tools/buildfont.py     character map -> the font the patched game needs (.ttf)
 ```
 
 ## Use
@@ -32,8 +33,12 @@ python applysheet.py --sheet MonochromeWizard_sheet.xlsx --game "D:/Apps/monochr
 ```
 
 Copy the contents of `patch/` over the game folder to install (same layout; keep a backup of the
-originals). Only files that changed are written. `patch/applysheet_report.csv` lists skipped rows
-and warnings.
+originals). Only files that changed are written, so use an empty `--out` folder each time (the tool
+warns when the folder holds files from an earlier run). `patch/applysheet_report.csv` lists skipped
+rows and warnings.
+
+Always run the tools on the **original** game files. Once a patch is installed, restore the
+originals (or point `--game` at a copy that has them) before extracting or applying again.
 
 ## What is translated, and where it lives
 
@@ -63,17 +68,39 @@ A translated name-entry default (the "カレン" default of `\INPUT.G`) also rew
 ## Encoding: the game reads Shift-JIS
 
 Story text and the compiled scripts are Shift-JIS (cp932), which cannot hold Vietnamese letters with
-diacritics (`ế ạ đ ...`). Plain ASCII and Japanese work as they are. For Vietnamese:
+diacritics (`ế ạ đ ...`). Plain ASCII and Japanese work as they are. For Vietnamese each letter gets
+a **stand-in** character that Shift-JIS can hold, and a font draws the stand-in as the letter:
 
 ```powershell
-python applysheet.py --sheet S.xlsx --game G --suggest-map map.json     # unused kanji, one per character
-python applysheet.py --sheet S.xlsx --game G --out patch --map map.json --apply
+python applysheet.py --sheet S.xlsx --game G --suggest-map map.json
+python applysheet.py --sheet S.xlsx --game G --out patch --map map.json --font "VN Mincho" --apply
+python buildfont.py --map map.json --game patch --name "VN Mincho" --latin Newsreader_24pt-Regular.ttf --japanese SourceHanSerifCN-Regular.otf --out VNMincho.ttf
 ```
 
-`--suggest-map` pairs every character the sheet needs with a level-2 kanji that appears nowhere in
-the game's text. The game will draw those kanji until a **font in which those code points show the
-Vietnamese letters** is installed and selected (the font name looks to be set by `es.TD.FONT.SET`
-in the compiled scripts; not checked). That font step is not part of these tools.
+`--suggest-map` ranks the letters by how often the sheet uses them. The most frequent ones (up to
+63) get **half-width katakana** (`ｱ ｲ ...`, one byte in Shift-JIS: the engine gives them half a cell, like
+a Latin letter, so words are not spread apart); the rest get unused level-2 kanji (a whole cell).
+For the 100 letters of Monochrome Wizard the 63 half-width ones are 99.3% of all occurrences. Use
+`--no-halfwidth` for kanji only.
+
+The engine lays text out on a fixed grid (`\TD.SIZE(sx, sy)`, half a cell per single-byte character)
+and imports no text-measuring call, so the font is built like MS Mincho: 1000 units to the em,
+single-byte glyphs 500 wide, others 1000, ascent + descent = 1000, `xAvgCharWidth` 500 (GDI scales
+glyphs by the ratio of the requested width to that value). Wide Latin letters (`m w M W`) are
+narrowed to fit their half cell; the glyphs are kept inside the cell (750 above the baseline, 250
+below, for Vietnamese descenders and stacked accents). `buildfont.py` takes ASCII and the Vietnamese
+letters from `--latin`, and kana, punctuation and every kanji the patched scripts still show from
+`--japanese` (the patched folder is read with `--game` to find them). Both fonts must allow
+modification; their notices are copied into the font, so ship the license files with it.
+
+`--font NAME` points the game at the new face: it replaces `ＭＳ 明朝` in every `es.TD.FONT.SET`
+of the compiled scripts (the default of `$T(36,11)` and six text styles; 16 strings in Monochrome Wizard).
+The name must be plain ASCII.
+
+**Install the font in Windows** (right-click the `.ttf`, Install for current user): the game asks
+GDI for the face by name and has no way to load a font file itself. Without it Windows substitutes
+another font and the stand-ins show as katakana and kanji. The player's own choice on the in-game
+font screen replaces this face the same way.
 
 ## Safety
 
@@ -87,8 +114,14 @@ in the compiled scripts; not checked). That font step is not part of these tools
 
 ## Not verified
 
-- **Nothing has been run in the game yet.** The patch was checked by reading it back, not by playing.
+- **The game itself was not started.** The patch was checked by reading it back. The font was checked
+  by drawing the patched story lines through Windows GDI (`CreateFont` with the Shift-JIS charset,
+  `TextOutA` on the cp932 bytes, the font loaded for that process only): GDI picks the face, reports
+  an average width of half a cell, and whole-string and cell-by-cell drawing give the same picture.
+- Line breaking is the engine's. It breaks on a fixed cell count with no knowledge of Vietnamese words,
+  so a long line may be cut inside a word; the tools do not measure or re-wrap text.
 - A longer translation may not fit the message window or a button; the tools do not measure text.
+- Bold (`\TD.BOLD`) is drawn by GDI from the regular face (the font has no bold).
 - `ysbin.ypf` also holds tables (script list, labels) that do not store text sizes as far as could
   be seen; if a patched game refuses to start, restore the original `ysbin.ypf` first.
 

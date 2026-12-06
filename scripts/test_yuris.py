@@ -7,6 +7,7 @@ YSTB scripts, plus a bonus story and a readme), then runs extractsheet -> fill t
 import contextlib
 import io
 import os
+import shutil
 import struct
 import sys
 import tempfile
@@ -17,6 +18,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'engines', 'yuris', 'tools'))
 
 import applysheet  # noqa: E402
+import buildfont  # noqa: E402
 import extractsheet  # noqa: E402
 import ypf  # noqa: E402
 import ystb  # noqa: E402
@@ -123,6 +125,8 @@ YSBIN = {
     'ysbin\\yst00004.ybn': build_ybn(
         strings('x', 'ゲームを終了します。よろしいですか？', 'y', 'タイトルへ戻ります。') +
         strings(*'日月火水木金土') + strings('終了しますか？', '終了確認')),
+    'ysbin\\yst00005.ybn': build_ybn([call('es.TD.FONT.SET', 'ＭＳ 明朝'), call('es.TD.SIZE.SET', '26'),
+                                     call('es.TD.FONT.SET', 'ＭＳ 明朝')]),
 }
 
 
@@ -340,18 +344,132 @@ class RoundTrip(unittest.TestCase):
         m = json.loads(read_text(suggest, 'utf-8'))
         self.assertEqual(sorted(m), sorted(set('ếệđẹ')))
         for v in m.values():
-            v.encode('cp932')
-            self.assertNotIn(v, ''.join(SCENARIO.values()))   # an unused kanji
+            b = v.encode('cp932')
+            self.assertTrue(len(b) == 1 and 0xA1 <= b[0] <= 0xDF, v)   # half-width katakana: one byte, half a cell
+            self.assertNotIn(v, ''.join(SCENARIO.values()))
         code, text, out = self.apply('--map', suggest)
         self.assertEqual(code, 0, text)
         arc = ypf.Ypf(os.path.join(out, DATA, 'pac', 'scenario.ypf'))
         line = arc.read(arc.by_name['scenario\\op1.txt']).decode('cp932').split('\r\n')[5]
         self.assertEqual(line, ''.join(m.get(c, c) for c in 'Tiếng Việt đẹp'))
 
+    def test_suggest_map_can_use_kanji_only(self):
+        fill(self.sheet, self.filled, {('op1', 'line_no', 6): {'vi_text': 'Tiếng Việt đẹp'}})
+        suggest = os.path.join(self.tmp, 'map.json')
+        code, text = run(applysheet.main, '--sheet', self.filled, '--game', self.game, '--suggest-map', suggest,
+                         '--no-halfwidth')
+        self.assertEqual(code, 0)
+        import json
+        for v in json.loads(read_text(suggest, 'utf-8')).values():
+            self.assertEqual(len(v.encode('cp932')), 2, v)
+
+    def test_font_option_renames_the_default_face_everywhere(self):
+        fill(self.sheet, self.filled, {('op1', 'line_no', 6): {'vi_text': 'x'}})
+        code, text, out = self.apply('--font', 'VN Mincho')
+        self.assertEqual(code, 0, text)
+        self.assertIn('font: 2 place(s)', text)
+        ys = ypf.Ypf(os.path.join(out, DATA, 'pac', 'ysbin.ypf'))
+        z = ystb.Ystb(ys.read(ys.by_name['ysbin\\yst00005.ybn']), KEY)
+        self.assertEqual([s for _, s in z.strings() if not s.startswith('es.')], ['VN Mincho', '26', 'VN Mincho'])
+        # run again into the same folder without --font: ysbin.ypf is not rewritten, and the run says it is left over
+        code, text, out = self.apply()
+        self.assertIn('already held file(s)', text)
+        self.assertIn('ysbin.ypf', text)
+        shutil.rmtree(out)
+        # a clean run without --font leaves that script alone (ysbin.ypf may not be written at all)
+        code, text, out = self.apply()
+        self.assertNotIn('already held', text)
+        self.assertFalse(os.path.exists(os.path.join(out, DATA, 'pac', 'ysbin.ypf')))
+        code, text, out = self.apply('--font', 'Ünicode')     # a name Shift-JIS cannot hold
+        self.assertIn('Shift-JIS', str(code))
+
     def test_out_may_not_be_the_game_folder(self):
         fill(self.sheet, self.filled, {('op1', 'line_no', 6): {'vi_text': 'x'}})
         code, text = run(applysheet.main, '--sheet', self.filled, '--game', self.game, '--out', self.game, '--apply')
         self.assertNotEqual(code, 0)
+
+
+def tiny_font(path, upm, glyphs):
+    """A TrueType font of boxes: glyphs = {code point: (advance, (x0, y0, x1, y1))}."""
+    from fontTools.fontBuilder import FontBuilder
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+
+    def box(b):
+        pen = TTGlyphPen(None)
+        x0, y0, x1, y1 = b
+        pen.moveTo((x0, y0))
+        pen.lineTo((x0, y1))
+        pen.lineTo((x1, y1))
+        pen.lineTo((x1, y0))
+        pen.closePath()
+        return pen.glyph()
+
+    names = {cp: 'u%04X' % cp for cp in glyphs}
+    fb = FontBuilder(upm, isTTF=True)
+    fb.setupGlyphOrder(['.notdef'] + list(names.values()))
+    fb.setupCharacterMap(names)
+    fb.setupGlyf(dict([('.notdef', box((0, 0, upm // 2, upm // 2)))] + [(names[cp], box(b)) for cp, (_, b) in glyphs.items()]))
+    fb.setupHorizontalMetrics(dict([('.notdef', (upm // 2, 0))] + [(names[cp], (a, b[0])) for cp, (a, b) in glyphs.items()]))
+    fb.setupHorizontalHeader(ascent=int(upm * .9), descent=-int(upm * .1))
+    fb.setupNameTable({'familyName': 'Tiny', 'styleName': 'Regular'})
+    fb.setupOS2(sxHeight=upm // 2, sCapHeight=int(upm * .7))
+    fb.setupPost()
+    fb.save(path)
+
+
+class FontTests(unittest.TestCase):
+    def args(self, tmp, latin, jp, mapping, **kw):
+        import argparse
+        import json
+        mp = os.path.join(tmp, 'map.json')
+        with open(mp, 'w', encoding='utf-8') as f:
+            json.dump(mapping, f, ensure_ascii=False)
+        d = dict(map=mp, latin=latin, japanese=jp, japanese_index=0, game=None, name='Test Face', scale=0.94, ascent=750,
+                 out=os.path.join(tmp, 'out.ttf'))
+        d.update(kw)
+        return argparse.Namespace(**d)
+
+    def test_build_font_gives_stand_ins_the_letters_in_the_right_cells(self):
+        from fontTools.ttLib import TTFont
+        with tempfile.TemporaryDirectory() as tmp:
+            latin, jp = os.path.join(tmp, 'latin.ttf'), os.path.join(tmp, 'jp.ttf')
+            # Latin font: 2048 units, proportional; Japanese font: 1000 units, full-width
+            tiny_font(latin, 2048, {0x20: (500, (0, 0, 1, 1)), 0x61: (900, (100, 0, 800, 900)),
+                                    0x6D: (1800, (100, 0, 1700, 900)), 0x1EBF: (900, (100, 0, 800, 1500)),
+                                    0x110: (1400, (100, 0, 1300, 1400))})
+            tiny_font(jp, 1000, {0x3042: (1000, (50, -100, 950, 850)), 0x300C: (1000, (500, 300, 900, 850))})
+            a = self.args(tmp, latin, jp, {'ế': 'ｱ', 'Đ': '丱'})    # one half-width, one full-width stand-in
+            font, stand, notes, missing = buildfont.build(a)
+            f = TTFont(a.out)
+            cm, hm, o = f.getBestCmap(), f['hmtx'], f['OS/2']
+            self.assertEqual(f['name'].getDebugName(1), 'Test Face')
+            self.assertEqual(f['head'].unitsPerEm, 1000)
+            self.assertEqual((f['hhea'].ascent, f['hhea'].descent, o.usWinAscent, o.usWinDescent), (750, -250, 750, 250))
+            self.assertEqual(o.xAvgCharWidth, 500)
+            self.assertTrue(o.ulCodePageRange1 & (1 << 17) and o.ulCodePageRange1 & (1 << 8))   # Japanese + Vietnamese
+            self.assertEqual(hm[cm[0xFF71]][0], 500)       # half-width stand-in: half a cell
+            self.assertEqual(hm[cm[0x4E31]][0], 1000)      # kanji stand-in: a whole cell
+            self.assertEqual(hm[cm[0x61]][0], 500)         # ASCII: half a cell
+            self.assertEqual(hm[cm[0x3042]][0], 1000)      # kana from the Japanese font
+            for cp in (0xFF71, 0x4E31, 0x61, 0x6D, 0x3042, 0x300C):
+                self.assertGreater(f['glyf'][cm[cp]].numberOfContours, 0)
+            # the wide 'm' was narrowed into its half cell, and nothing sticks out of its cell
+            for cp, cell in ((0x6D, 500), (0xFF71, 500), (0x4E31, 1000), (0x61, 500)):
+                g = f['glyf'][cm[cp]]
+                self.assertGreaterEqual(g.xMin, 0, hex(cp))
+                self.assertLessEqual(g.xMax, cell, hex(cp))
+            self.assertLessEqual(f['glyf'][cm[0xFF71]].yMax, 750)     # the tall 'ế' was shrunk to fit above the baseline
+            self.assertEqual(missing, [])
+            # a Japanese glyph moves down so its em box (-120..880) fits the cell (-250..750)
+            self.assertEqual(f['glyf'][cm[0x3042]].yMin, -100 - 130)
+
+    def test_build_font_refuses_a_stand_in_for_a_letter_the_latin_font_lacks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            latin, jp = os.path.join(tmp, 'latin.ttf'), os.path.join(tmp, 'jp.ttf')
+            tiny_font(latin, 1000, {0x61: (500, (0, 0, 400, 400))})
+            tiny_font(jp, 1000, {0x3042: (1000, (50, -100, 950, 850))})
+            with self.assertRaises(SystemExit):
+                buildfont.build(self.args(tmp, latin, jp, {'ế': 'ｱ'}))
 
 
 if __name__ == '__main__':
