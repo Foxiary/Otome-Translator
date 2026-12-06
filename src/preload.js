@@ -1,15 +1,30 @@
-const {contextBridge, ipcRenderer} = require('electron');
+const {contextBridge, ipcRenderer, webUtils} = require('electron');
 
 contextBridge.exposeInMainWorld('vees', {
   state: () => ipcRenderer.invoke('state'),
+  detectEngine: input => ipcRenderer.invoke('detect-engine', input),
+  chooseDetectInput: kind => ipcRenderer.invoke('choose-detect-input', kind),
+  chooseKeys: () => ipcRenderer.invoke('choose-keys'),
+  markEngineChosen: () => ipcRenderer.invoke('engine-chosen'),
+  projectSuggest: (name, parent) => ipcRenderer.invoke('project-suggest', name, parent),
+  projectCreate: options => ipcRenderer.invoke('project-create', options),
+  projectCancel: () => ipcRenderer.invoke('project-cancel'),
+  // A dropped File carries no path in the page since Electron 32; this asks for it.
+  pathForFile: file => webUtils.getPathForFile(file),
   setEngine: id => ipcRenderer.invoke('set-engine', id),
   chooseWorkspace: () => ipcRenderer.invoke('choose-workspace'),
-  choosePath: (kind, current, filters) => ipcRenderer.invoke('choose-path', kind, current, filters),
+  choosePath: (kind, current, filters, startIn) => ipcRenderer.invoke('choose-path', kind, current, filters, startIn),
+  fileExists: file => ipcRenderer.invoke('file-exists', file),
+  pathKind: target => ipcRenderer.invoke('path-kind', target),
+  revealPath: target => ipcRenderer.invoke('reveal-path', target),
+  imageData: target => ipcRenderer.invoke('image-data', target),
   choosePython: () => ipcRenderer.invoke('choose-python'),
   setupPython: () => ipcRenderer.invoke('setup-python'),
+  checkPython: () => ipcRenderer.invoke('check-python'),
+  openPythonDownload: () => ipcRenderer.invoke('open-python-download'),
   openWorkspace: () => ipcRenderer.invoke('open-workspace'),
   missingFiles: toolId => ipcRenderer.invoke('missing-files', toolId),
-  openDocument: name => ipcRenderer.invoke('open-document', name),
+  openDocumentation: language => ipcRenderer.invoke('open-documentation', language),
   run: (id, values) => ipcRenderer.invoke('run-tool', id, values),
   runPatch: options => ipcRenderer.invoke('run-patch', options),
   setLanguage: language => ipcRenderer.invoke('set-language', language),
@@ -31,7 +46,7 @@ contextBridge.exposeInMainWorld('vees', {
   dismissUpdate: tag => ipcRenderer.invoke('dismiss-update', tag),
   openUpdate: () => ipcRenderer.invoke('open-update'),
   on: (event, callback) => {
-    if (!['run-start', 'run-output', 'run-end', 'update-status'].includes(event)) throw new Error('Invalid event');
+    if (!['run-start', 'run-output', 'run-end', 'update-status', 'project-progress'].includes(event)) throw new Error('Invalid event');
     const handler = (_event, payload) => callback(payload);
     ipcRenderer.on(event, handler);
     return () => ipcRenderer.removeListener(event, handler);

@@ -4,8 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'">
-  <title>Otome Translator</title>
+  <title>OTOME TRANSLATOR</title>
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="detect.css">
   <script src="theme.js"></script>
 </head>
 <body>
@@ -14,10 +15,13 @@
     <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M10 5H5v15h15v-5"/></symbol>
     <symbol id="i-otomate" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 12 9 5 9-5M3 16l9 5 9-5"/></symbol>
     <symbol id="i-unity" viewBox="0 0 24 24"><path d="m12 3 8 5v9l-8 4-8-4V8l8-5Z"/><path d="m4 8 8 5 8-5M12 13v8"/></symbol>
+    <symbol id="i-rrlib" viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6Z"/><path d="M15 3v4h4M9 11h7M9 15h7M9 19h4"/></symbol>
+    <symbol id="i-drop" viewBox="0 0 24 24"><path d="M12 3v11m-4-4 4 4 4-4"/><path d="M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/></symbol>
     <symbol id="i-chevrons" viewBox="0 0 24 24"><path d="m8 9 4-4 4 4M8 15l4 4 4-4"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
     <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18M5 7h14M5 17h14"/></symbol>
     <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.6 13.1A8.7 8.7 0 0 1 10.9 3.4a9 9 0 1 0 9.7 9.7Z"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.2M12 18.8V21M3 12h2.2M18.8 12H21M5.6 5.6l1.6 1.6M16.8 16.8l1.6 1.6M18.4 5.6l-1.6 1.6M7.2 16.8 5.6 18.4"/></symbol>
     <symbol id="i-build" viewBox="0 0 24 24"><path d="m12 3 9 9-9 9-9-9 9-9Z"/><path d="m12 8 4 4-4 4-4-4 4-4Z"/></symbol>
     <symbol id="i-font" viewBox="0 0 24 24"><path d="m3 19 6-14 6 14M5 14h8M17 13c4-3 6 0 4 3l-4 3h5"/></symbol>
     <symbol id="i-archive" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="5" rx="1"/><path d="M5 9v11h14V9M10 13h4"/></symbol>
@@ -41,54 +45,87 @@
   </svg>
   <div class="app page-form">
     <aside class="sidebar">
-      <div class="brand"><div class="brand-mark"><svg viewBox="0 0 44 44" fill="none" aria-hidden="true"><rect x="7.5" y="13" width="13" height="18" rx="6.5" stroke="currentColor" stroke-width="3.2"/><path d="M23.5 14.5h13M30 14.5v16" stroke="currentColor" stroke-width="3.2" stroke-linecap="square"/></svg></div><div><div class="wordmark">otome</div><div class="brand-caption">TRANSLATOR</div></div></div>
+      <div class="sidebar-resize" id="sidebar-resize" role="separator" aria-orientation="vertical" tabindex="0" data-i18n-aria="rail.resize" aria-label="Resize sidebar" aria-valuemin="200" aria-valuemax="480" aria-valuenow="250"></div>
+      <div class="brand"><div class="brand-mark"><img src="logo-heart.png" alt=""></div><div><div class="wordmark">OTOME</div><div class="brand-caption">TRANSLATOR</div></div></div>
 
-      <section aria-labelledby="workspace-heading">
-        <div class="section-label"><h2 class="eyebrow" id="workspace-heading" data-i18n="rail.workspace"></h2><span class="local-label"><i class="dot"></i><bdi data-i18n="rail.local"></bdi></span></div>
+      <!-- Engine first: each engine keeps its own project folder, so the folder below follows it. -->
+      <section class="engine-section" aria-labelledby="engine-heading">
+        <div class="section-label"><h2 class="eyebrow" id="engine-heading" data-i18n="rail.engine"></h2></div>
+        <details class="engine-advanced" id="engine-advanced">
+          <summary class="engine-current" data-i18n-title="engine.changeTitle"><span class="engine-glyph" id="engine-current-glyph"></span><span class="engine-current-copy"><span class="engine-current-name" id="engine-current-name"></span><span class="engine-current-for" id="engine-current-for"></span></span><svg class="icon engine-current-chevron"><use href="#i-chevrons"/></svg></summary>
+          <div class="engine-panel">
+            <div class="engine-drop"><svg class="icon"><use href="#i-drop"/></svg><span class="engine-drop-copy" data-i18n="engine.dropHint"></span><div class="engine-drop-actions"><button type="button" id="engine-pick-file" data-i18n="engine.pickFile"></button><button type="button" id="engine-pick-folder" data-i18n="engine.pickFolder"></button></div></div>
+            <div class="engine-list-label" data-i18n="engine.change"></div>
+            <fieldset class="engine-options" id="engines" aria-labelledby="engine-heading" aria-describedby="engine-help"></fieldset>
+            <p class="engine-help" id="engine-help" data-i18n="engine.help"></p>
+          </div>
+        </details>
+        <!-- What a drop found; empty (and hidden) until something is dropped. -->
+        <div class="detect-card" id="detect-card" aria-live="polite"></div>
+      </section>
+
+      <section class="workspace-section" aria-labelledby="workspace-heading">
+        <div class="section-label"><h2 class="eyebrow" id="workspace-heading" data-i18n="rail.workspace"></h2></div>
         <div class="workspace-card">
           <div class="workspace-info"><span class="folder-box"><svg class="icon"><use href="#i-folder"/></svg></span><div class="workspace-copy"><div class="workspace-name" id="workspace-name" data-i18n="workspace.loading"></div><div class="workspace-path mono" id="workspace-path"></div></div></div>
           <div class="workspace-actions"><button type="button" id="open-folder"><svg class="icon"><use href="#i-external"/></svg><bdi data-i18n="workspace.open"></bdi></button><button type="button" class="change-button" id="workspace-button" data-i18n="workspace.change"></button></div>
         </div>
       </section>
 
-      <section class="engine-section" aria-labelledby="engine-heading">
-        <div class="section-label"><h2 class="eyebrow" id="engine-heading" data-i18n="rail.engine"></h2><span class="local-label" id="engine-count"></span></div>
-        <fieldset class="engine-options" id="engines" aria-labelledby="engine-heading" aria-describedby="engine-help"></fieldset>
-        <p class="engine-help" id="engine-help" data-i18n="engine.help"></p>
-      </section>
-
       <nav class="navigation" aria-labelledby="groups-heading">
-        <div class="section-label"><span class="eyebrow" id="groups-heading" data-i18n="rail.groups"></span><span class="local-label" id="groups-engine"></span></div>
+        <div class="section-label"><span class="eyebrow" id="groups-heading" data-i18n="rail.groups"></span></div>
         <div class="nav-list" id="groups"></div>
       </nav>
 
       <div class="sidebar-bottom">
+        <div class="sidebar-tools">
         <nav class="utility-list">
-          <button class="utility" type="button" id="docs-button"><svg class="icon"><use href="#i-book"/></svg><bdi data-i18n="rail.docs"></bdi></button>
-          <button class="utility" type="button" id="python-button"><svg class="icon"><use href="#i-terminal"/></svg><bdi data-i18n="rail.python"></bdi></button>
-          <button class="utility" type="button" id="check-updates"><svg class="icon"><use href="#i-refresh"/></svg><bdi data-i18n="rail.updates"></bdi></button>
-          <button class="utility" type="button" id="tour-button"><svg class="icon"><use href="#i-info"/></svg><bdi data-i18n="rail.tour"></bdi></button>
+          <button class="utility" type="button" id="docs-button" data-i18n-title="rail.docs"><svg class="icon"><use href="#i-book"/></svg><bdi class="sr-only" data-i18n="rail.docs"></bdi></button>
+          <button class="utility" type="button" id="tour-button" data-i18n-title="rail.tour"><svg class="icon"><use href="#i-info"/></svg><bdi class="sr-only" data-i18n="rail.tour"></bdi></button>
+          <div class="settings-switcher" id="settings-switcher">
+            <button class="utility" type="button" id="settings-button" data-i18n-title="rail.settings" aria-haspopup="menu" aria-expanded="false" aria-controls="settings-menu"><svg class="icon"><use href="#i-settings"/></svg><bdi class="sr-only" data-i18n="rail.settings"></bdi></button>
+            <div class="settings-menu hidden" id="settings-menu" role="menu">
+              <div class="language-menu-title" data-i18n="rail.settings"></div>
+              <button class="settings-row" type="button" id="python-button"><svg class="icon"><use href="#i-terminal"/></svg><bdi data-i18n="rail.python"></bdi></button>
+              <button class="settings-row" type="button" id="check-updates"><svg class="icon"><use href="#i-refresh"/></svg><bdi data-i18n="rail.updates"></bdi></button>
+              <button class="theme-toggle settings-row" type="button" role="switch" id="theme-toggle" aria-checked="true"><svg class="icon"><use href="#i-moon"/></svg><bdi data-i18n="theme.dark"></bdi><span class="theme-state sr-only" id="theme-state"></span><span class="theme-track" aria-hidden="true"><span class="theme-thumb"></span></span></button>
+            </div>
+          </div>
         </nav>
-        <button class="theme-toggle" type="button" role="switch" id="theme-toggle" aria-checked="true"><svg class="icon"><use href="#i-moon"/></svg><bdi data-i18n="theme.dark"></bdi><span class="theme-state" id="theme-state"></span><span class="theme-track" aria-hidden="true"><span class="theme-thumb"></span></span></button>
+        <div class="prefs">
         <div class="language-switcher" id="language-switcher">
-          <button class="language-toggle" type="button" id="language-toggle" aria-haspopup="menu" aria-expanded="false" aria-controls="language-menu"><svg class="icon"><use href="#i-globe"/></svg><bdi data-i18n="language.label"></bdi><span class="language-code" id="language-code"></span><svg class="icon language-chevron"><use href="#i-chevrons"/></svg></button>
+          <button class="language-toggle" type="button" id="language-toggle" aria-haspopup="menu" aria-expanded="false" aria-controls="language-menu"><svg class="icon"><use href="#i-globe"/></svg><bdi class="sr-only" data-i18n="language.label"></bdi><span class="language-code" id="language-code"></span><svg class="icon language-chevron"><use href="#i-chevrons"/></svg></button>
           <div class="language-menu hidden" id="language-menu" role="menu">
             <div class="language-menu-title" data-i18n="language.menu"></div>
             <button class="language-option" type="button" role="menuitemradio" id="lang-en"><span class="language-option-code">EN</span><span lang="en" data-i18n="language.en"></span><svg class="icon"><use href="#i-check"/></svg></button>
             <button class="language-option" type="button" role="menuitemradio" id="lang-vi"><span class="language-option-code">VI</span><span lang="vi" data-i18n="language.vi"></span><svg class="icon"><use href="#i-check"/></svg></button>
           </div>
         </div>
+        </div>
+        </div>
       </div>
     </aside>
 
     <section class="tool-panel" aria-labelledby="group-title">
-      <div class="tool-heading"><span class="eyebrow" data-i18n="browser.choose"></span><h2 id="group-title"></h2><p id="group-subtitle"></p></div>
-      <div class="search-field"><svg class="icon"><use href="#i-search"/></svg><input id="search" type="search" data-i18n-placeholder="browser.search" aria-label="Search tools" autocomplete="off"></div>
+      <div class="tool-heading"><h2 id="group-title"></h2><p id="group-subtitle"></p></div>
+      <div class="search-field"><svg class="icon"><use href="#i-search"/></svg><input id="search" type="search" data-i18n-placeholder="browser.search" data-i18n-aria="browser.search" aria-label="Search all tools" autocomplete="off"></div>
       <nav class="tool-list" id="tool-list"></nav>
       <div class="panel-footer"><div class="panel-footer-inner" id="tool-count"></div></div>
     </section>
 
     <main class="main">
+      <section id="start-view" class="start-view" aria-labelledby="start-title">
+        <div class="start-inner hidden" id="start-project" aria-live="polite"></div>
+        <div class="start-inner" id="start-game">
+          <h1 id="start-title" data-i18n="start.title"></h1>
+          <p class="start-lead" data-i18n="start.lead"></p>
+          <div class="detect-card detect-large" id="start-detect" aria-live="polite"></div>
+          <details class="start-advanced" id="start-advanced">
+            <summary><span class="start-advanced-copy"><span class="start-advanced-title" data-i18n="start.advanced"></span><span class="start-advanced-hint" data-i18n="start.advancedHint"></span></span><svg class="icon"><use href="#i-chevrons"/></svg></summary>
+            <div class="start-engines" id="start-engines"></div>
+          </details>
+        </div>
+      </section>
       <section id="patch-view" class="patch-view">
         <header class="page-header">
           <div class="header-top"><div class="breadcrumbs" id="patch-breadcrumb"></div></div>
@@ -179,9 +216,9 @@
             <section class="pick-card">
               <span class="pick-icon"><svg class="icon"><use href="#i-sheet"/></svg></span>
               <div class="pick-body">
-                <div class="pick-label" data-i18n="measure.line"></div>
-                <div class="pick-hint" data-i18n="measure.lineHint"></div>
-                <div class="pick-row"><input id="measure-text" class="measure-input" type="text" autocomplete="off" spellcheck="false"></div>
+                <label class="pick-label" for="measure-text" data-i18n="measure.line"></label>
+                <div class="pick-hint" id="measure-text-hint" data-i18n="measure.lineHint"></div>
+                <div class="pick-row"><input id="measure-text" class="measure-input" type="text" autocomplete="off" spellcheck="false" aria-describedby="measure-text-hint"></div>
                 <div class="measure-options">
                   <label><span data-i18n="measure.font"></span><select id="measure-font"></select></label>
                   <label><span data-i18n="measure.screen"></span><select id="measure-screen"></select></label>
@@ -191,7 +228,7 @@
           </div>
           <section class="measure-stage hidden" id="measure-stage">
             <div class="measure-step"><span class="measure-step-mark" id="measure-step-mark"></span><span id="measure-instruction"></span><button id="measure-zoom" class="button" type="button"></button><button id="measure-redo" class="button" type="button" data-i18n="measure.redo"></button></div>
-            <div class="measure-canvas" id="measure-canvas"><div class="measure-frame" id="measure-frame"><img id="measure-img" alt=""><div id="measure-marks"></div></div></div>
+            <div class="measure-canvas" id="measure-canvas"><div class="measure-frame" id="measure-frame"><div id="measure-marks"></div></div></div>
           </section>
           <div id="measure-result" class="hidden"></div>
           <section id="measure-saved" class="measure-saved hidden"></section>
@@ -200,7 +237,7 @@
 
       <div id="form-view">
         <header class="page-header">
-          <div class="header-top"><div class="breadcrumbs" id="breadcrumb"></div><span id="python-status" class="runtime" data-i18n="python.checking"></span></div>
+          <div class="header-top"><div class="breadcrumbs" id="breadcrumb"></div><button type="button" id="python-status" class="runtime" data-i18n="python.checking"></button></div>
           <h1 id="tool-title"></h1>
           <p class="page-description" id="tool-description"></p>
         </header>
@@ -247,6 +284,7 @@
             <div class="run-copy"><div class="run-status"><span class="dot"></span><bdi data-i18n="form.ready"></bdi></div><div class="run-path mono" id="run-hint"></div></div>
             <div class="run-actions"><button id="cancel-button" class="button" type="button" disabled data-i18n="patch.stop"></button><button id="run-button" class="button primary" type="button"><svg class="icon"><use href="#i-play"/></svg><bdi data-i18n="form.run"></bdi></button></div>
           </section>
+          <div id="run-reveal" class="notice done run-reveal hidden"></div>
           </div>
           <section class="log" aria-labelledby="log-heading">
             <div class="log-header"><span class="log-label" id="log-heading"><span class="console-dot"></span><svg class="icon"><use href="#i-terminal"/></svg><bdi data-i18n="log.title"></bdi></span><span class="log-state" id="run-status"></span><button class="log-clear" type="button" id="clear-log" data-i18n="log.clear" data-i18n-title="log.clearTitle"></button></div>
@@ -256,12 +294,17 @@
       </div>
     </main>
   </div>
-  <dialog id="info-dialog"><div class="dialog-header"><h2 id="dialog-title"></h2><button class="icon-button" id="dialog-close" aria-label="Close"><svg class="icon"><use href="#i-close"/></svg></button></div><div class="dialog-body" id="dialog-body"></div></dialog>
+  <dialog id="info-dialog"><div class="dialog-header"><h2 id="dialog-title"></h2><button class="icon-button" id="dialog-close" data-i18n-aria="tools.close" aria-label="Close"><svg class="icon"><use href="#i-close"/></svg></button></div><div class="dialog-body" id="dialog-body"></div></dialog>
   <script src="i18n.js"></script>
   <script src="patch-ui.js"></script>
   <script src="file-types.js"></script>
+  <script src="reveal.js"></script>
   <script src="font-map.js"></script>
   <script src="tour.js"></script>
+  <!-- Before renderer.js: its hooks must be in place before start() runs. -->
+  <script src="detect-ui.js"></script>
+  <script src="project-ui.js"></script>
+  <div class="drop-overlay hidden" id="drop-overlay" aria-hidden="true"><div class="drop-overlay-box"><svg class="icon"><use href="#i-drop"/></svg><span data-i18n="detect.overlay"></span></div></div>
   <script src="renderer.js"></script>
   <script src="update-ui.js"></script>
 </body>

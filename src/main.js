@@ -1,5 +1,6 @@
 const {app, BrowserWindow, dialog, ipcMain, shell, Notification} = require('electron');
 const fs = require('node:fs');
+const http = require('node:http');
 const path = require('node:path');
 const {spawn, spawnSync} = require('node:child_process');
 const {engines} = require('./engines');
@@ -11,6 +12,10 @@ const {missingFiles, jpNames} = require('./required-files');
 const {readWindows, saveWindow} = require('./windows-config');
 const {recipeFor, setupError} = require('./patch-recipe');
 const {MAPPED_ARGS, argValue, ffugenArgs, fontJobProblem, strokeFor, withOverrides} = require('./font-map');
+const {detect} = require('./detect-engine');
+const {extractGame} = require('./game-extract');
+const {splitGuide, documentationPage} = require('./markdown');
+const {syncEngineFiles, sha256} = require('./engine-copy');
 
 let window;
 let currentRun = null;
@@ -21,7 +26,7 @@ let updateRequest = null;
 // engines/otomate is pinned at; `npm run check` refuses a build where the
 // two differ. Update notices compare the app version with the latest
 // Otome Translator release, not with a new engine commit.
-const SOURCE_COMMIT = '6124baef6734c9c5d74a4531f91f3b5cc855b3ff';
+const SOURCE_COMMIT = '8d1fa50f5eda4bfea02a6b83a856b564393867dc';
 const engineById = new Map(engines.map(engine => [engine.id, engine]));
 const toolById = new Map(engines.flatMap(engine => engine.tools.map(tool => [tool.id, {engine, tool}])));
 
@@ -48,6 +53,9 @@ function loadSettings() {
     settings.workspaces[engine.id] ||= path.join(app.getPath('userData'),
       engine.id === 'otomate' ? 'workspace' : `workspace-${engine.id}`);
   }
+  // Someone who already used the app has picked an engine; a fresh install has
+  // not, and opens on the start page that asks for the game first.
+  if (typeof settings.engineChosen !== 'boolean') settings.engineChosen = engineById.has(settings.engine);
   if (!engineById.has(settings.engine)) settings.engine = 'otomate';
   settings.python ||= process.platform === 'win32' ? 'py' : 'python3';
   settings.history ||= [];
@@ -61,39 +69,41 @@ function saveSettings() {
 function activeEngine() { return engineById.get(settings.engine); }
 function workspace() { return settings.workspaces[settings.engine]; }
 function enginePath(engine) { return path.resolve(__dirname, '..', 'engines', engine.dir); }
-function sha256(data) { return require('node:crypto').createHash('sha256').update(data).digest('hex'); }
-function copyMissing(source, target, relative, previousHashes) {
-  if (!fs.existsSync(source)) return;
-  const stat = fs.statSync(source);
-  if (stat.isDirectory()) {
-    if (['__pycache__', '.git'].includes(path.basename(source))) return;
-    fs.mkdirSync(target, {recursive: true});
-    for (const name of fs.readdirSync(source)) copyMissing(path.join(source, name), path.join(target, name), `${relative}/${name}`, previousHashes);
-  } else if (!fs.existsSync(target)) fs.copyFileSync(source, target);
-  else if (previousHashes[relative]) {
-    // Every earlier version the file has had (scripts/update-engine-hashes.js): an
-    // untouched copy of any of them is replaced, an edited one is kept.
-    const earlier = [].concat(previousHashes[relative]);
-    // Hashes are recorded over LF text, so a CRLF checkout must match too.
-    const data = fs.readFileSync(target);
-    const lf = Buffer.from(data.toString('latin1').split('\r\n').join('\n'), 'latin1');
-    if ([sha256(data), sha256(lf)].some(hash => earlier.includes(hash))) fs.copyFileSync(source, target);
-  }
-}
+// What the app last wrote into each project folder, per engine: lets
+// syncEngineFiles bring an untouched copy up to date (src/engine-copy.js).
+function copiesPath() { return path.join(app.getPath('userData'), 'engine-copies.json'); }
 function prepareWorkspace(folder, engine) {
-  fs.mkdirSync(folder, {recursive: true});
-  for (const name of engine.copy) {
-    copyMissing(path.join(enginePath(engine), name), path.join(folder, name), name, engine.hashes);
-  }
-  copyMissing(path.resolve(__dirname, '..', 'requirements.txt'), path.join(folder, 'requirements.txt'), 'requirements.txt', engine.hashes);
+  let copies = {};
+  try { copies = JSON.parse(fs.readFileSync(copiesPath(), 'utf8')); } catch {}
+  const key = path.resolve(folder);
+  const entries = engine.copy.map(name => [path.join(enginePath(engine), name), name]);
+  entries.push([path.resolve(__dirname, '..', 'requirements.txt'), 'requirements.txt']);
+  const result = syncEngineFiles(folder, entries, engine.hashes, copies[key]?.[engine.id]);
+  copies[key] = {...copies[key], [engine.id]: result.record};
+  try {
+    fs.mkdirSync(path.dirname(copiesPath()), {recursive: true});
+    fs.writeFileSync(copiesPath(), JSON.stringify(copies, null, 2));
+  } catch {}
+  if (result.updated.length) console.log(`${engine.id}: brought up to date in ${folder}: ${result.updated.join(', ')}`);
+  if (result.kept.length) console.log(`${engine.id}: kept your edited copies in ${folder}: ${result.kept.join(', ')}`);
 }
+// Whether the chosen Python starts (`found`) and which of the engine's modules
+// it cannot import (`missing`): the window asks for the right fix from these.
 function pythonCheck() {
-  const modules = activeEngine().modules.join(', ');
-  const result = spawnSync(settings.python, ['-c',
-    `import sys, ${modules}; print(sys.version.split()[0])`],
-    {encoding: 'utf8', timeout: 10000, windowsHide: true});
-  return {ok: result.status === 0, version: result.status === 0 ? result.stdout.trim() : '',
-    message: result.status === 0 ? '' : (result.stderr || result.error?.message || 'Python could not start').trim()};
+  const probe = ['import sys, json, importlib', 'missing = []',
+    `for name in ${JSON.stringify(activeEngine().modules)}:`,
+    '    try: importlib.import_module(name)',
+    '    except Exception: missing.append(name)',
+    'print(json.dumps({"version": sys.version.split()[0], "missing": missing}))'].join('\n');
+  const result = spawnSync(settings.python, ['-c', probe], {encoding: 'utf8', timeout: 10000, windowsHide: true});
+  let report = null;
+  try { report = JSON.parse((result.stdout || '').trim().split(/\r?\n/).pop()); } catch {}
+  if (result.status !== 0 || !report || !Array.isArray(report.missing)) {
+    return {ok: false, found: false, version: '', missing: [],
+      message: (result.stderr || result.error?.message || 'Python could not start').trim()};
+  }
+  return {ok: !report.missing.length, found: true, version: String(report.version), missing: report.missing,
+    message: report.missing.length ? `No module named ${report.missing.join(', ')}` : ''};
 }
 function emit(event, payload) { if (window && !window.isDestroyed()) window.webContents.send(event, payload); }
 function performUpdateCheck() {
@@ -142,7 +152,7 @@ function makeArgs(tool, values) {
 function createWindow() {
   window = new BrowserWindow({
     width: 1450, height: 940, minWidth: 1050, minHeight: 690,
-    title: 'Otome Translator', backgroundColor: '#11131b',
+    title: 'OTOME TRANSLATOR', backgroundColor: '#11131b',
     icon: path.resolve(__dirname, '..', 'assets', 'icon.png'),
     webPreferences: {preload: path.join(__dirname, 'preload.js'), contextIsolation: true,
       nodeIntegration: false, sandbox: true}
@@ -164,22 +174,157 @@ app.whenReady().then(() => {
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
-app.on('before-quit', () => { if (currentRun) currentRun.child.kill(); });
+app.on('before-quit', () => { if (currentRun) currentRun.child.kill(); docsServer?.close(); });
 
 function publicEngines() {
   return engines.map(({id, name, subtitle, docs, flow, modules, groups, symbols, summaries, tools, vi}) =>
     ({id, name, subtitle, docs, flow, modules, groups, symbols, summaries, tools, vi}));
 }
-ipcMain.handle('state', () => ({engines: publicEngines(), settings, workspace: workspace(),
+ipcMain.handle('state', () => ({engines: publicEngines(), settings, workspace: workspace(), platform: process.platform,
   python: pythonCheck(), running: !!currentRun, sourceCommit: SOURCE_COMMIT, appVersion: app.getVersion()}));
 ipcMain.handle('set-engine', (_event, id) => {
   if (currentRun) throw new Error('Wait for the current command to finish before switching engines.');
   const engine = engineById.get(id);
   if (!engine) throw new Error('Unknown engine.');
   settings.engine = id;
+  settings.engineChosen = true;
   prepareWorkspace(workspace(), engine);
   saveSettings();
   return {settings, workspace: workspace(), python: pythonCheck()};
+});
+// The files a dropped game hands to the tools' fields, named by what they are;
+// the page matches them to fields by each field's own wording.
+function relatedFiles(result) {
+  const {input, kind} = result;
+  const isFile = file => { try { return fs.statSync(file).isFile(); } catch { return false; } };
+  const sibling = (file, from, to) => { const other = file.replace(from, to); return isFile(other) ? other : null; };
+  const out = {};
+  if (kind === 'nsp') out.nsp = input;
+  if (kind === 'xci') out.xci = input;
+  if (kind === 'file') {
+    const name = path.basename(input).toLowerCase();
+    if (name.endsWith('.memfs')) Object.assign(out, {memfs: input, membody: sibling(input, /\.memfs$/i, '.membody')});
+    if (name.endsWith('.membody')) Object.assign(out, {membody: input, memfs: sibling(input, /\.membody$/i, '.memfs')});
+    if (name === 'main') out.exe = input;
+    if (name.endsWith('.tat')) out.tat = input;
+    if (name.endsWith('.cpk')) out.cpk = input;
+    if (/\.(assets|bundle)$/.test(name)) out.assets = input;
+  }
+  if (kind === 'folder') {
+    const first = list => list.map(rel => path.join(input, rel)).find(isFile) || null;
+    out.memfs = first(['romfs/common/script.memfs', 'common/script.memfs', 'script.memfs']);
+    if (out.memfs) out.membody = sibling(out.memfs, /\.memfs$/i, '.membody');
+    out.exe = first(['exefs/main', 'main']);
+    // A mod folder holds romfs/ (and maybe exefs/) the way the emulator loads it.
+    if (fs.existsSync(path.join(input, 'romfs'))) out.mod = input;
+  }
+  return Object.fromEntries(Object.entries(out).filter(([, value]) => value));
+}
+// Picking the engine already in use (from the start page, or a detection that
+// matched it) counts as choosing it too.
+ipcMain.handle('engine-chosen', () => {
+  settings.engineChosen = true;
+  saveSettings();
+  return {settings};
+});
+ipcMain.handle('detect-engine', (_event, input) => {
+  if (typeof input !== 'string' || !input) throw new Error('Nothing to read.');
+  const result = detect(input, {keys: settings.keysPath});
+  return {...result, files: relatedFiles(result)};
+});
+// ---------------------------------------------------------------- projects
+// A project folder holds the engine's tools, the original game files and a
+// clean mod/ (romfs/, exefs/) that is the mod itself. The Otomate tools read the
+// game's archives from the project root (SYSTEM.cpk, STORY.cpk beside build.py),
+// so its RomFS goes there; the other engines take paths and get game/romfs/.
+function projectLayout(folder, engineId) {
+  return {
+    romfs: engineId === 'otomate' ? folder : path.join(folder, 'game', 'romfs'),
+    exefs: path.join(folder, 'game', 'exefs'),
+    mod: path.join(folder, 'mod')
+  };
+}
+// Fields of the engine's tools a new project can fill, named as detection names them.
+function projectFiles(folder, engineId, gameFile) {
+  const layout = projectLayout(folder, engineId);
+  const isFile = file => { try { return fs.statSync(file).isFile(); } catch { return false; } };
+  const memfs = path.join(layout.romfs, 'common', 'script.memfs');
+  const files = {mod: layout.mod};
+  if (gameFile) files[/\.xci$/i.test(gameFile) ? 'xci' : 'nsp'] = gameFile;
+  if (isFile(memfs)) Object.assign(files, {memfs, membody: memfs.replace(/\.memfs$/, '.membody'), jp: path.dirname(memfs)});
+  if (isFile(path.join(layout.exefs, 'main'))) files.exe = path.join(layout.exefs, 'main');
+  return files;
+}
+function safeName(text) {
+  return String(text || 'Game').replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || 'Game';
+}
+let projectJob = null;
+// A free folder for a new project: inside `parent` (Documents/Otome Translator
+// by default), named after the game. An empty folder chosen as parent is used as is.
+ipcMain.handle('project-suggest', (_event, name, chosen) => {
+  const isEmptyDir = dir => { try { return fs.statSync(dir).isDirectory() && !fs.readdirSync(dir).length; } catch { return false; } };
+  if (typeof chosen === 'string' && path.isAbsolute(chosen) && isEmptyDir(chosen)) return chosen;
+  const parent = typeof chosen === 'string' && path.isAbsolute(chosen) ? chosen : path.join(app.getPath('documents'), 'Otome Translator');
+  let folder = path.join(parent, safeName(name));
+  for (let n = 2; fs.existsSync(folder) && fs.readdirSync(folder).length; n++) folder = path.join(parent, `${safeName(name)} ${n}`);
+  return folder;
+});
+ipcMain.handle('project-cancel', () => { if (projectJob) projectJob.cancelled = true; return !!projectJob; });
+// options: folder (new or empty), gameFile (.nsp/.xci) or gameFolder (a RomFS
+// already taken out, e.g. by Ryujinx), modFolder (an existing mod to carry on).
+ipcMain.handle('project-create', async (_event, options = {}) => {
+  if (currentRun || projectJob) throw new Error('Wait for the current command to finish first.');
+  const {folder, gameFile, gameFolder, modFolder} = options;
+  if (typeof folder !== 'string' || !path.isAbsolute(folder)) throw new Error('Choose where to create the project.');
+  const existed = fs.existsSync(folder);
+  if (existed && fs.readdirSync(folder).length) {
+    throw new Error('not-empty: that folder already has files in it');
+  }
+  const engine = activeEngine();
+  const layout = projectLayout(folder, engine.id);
+  const job = projectJob = {cancelled: false};
+  const progress = payload => emit('project-progress', payload);
+  try {
+    fs.mkdirSync(path.join(layout.mod, 'romfs'), {recursive: true});
+    fs.mkdirSync(path.join(layout.mod, 'exefs'), {recursive: true});
+    let summary = null;
+    if (gameFile) {
+      progress({stage: 'extract', done: 0, total: 0, files: 0, count: 0, current: ''});
+      summary = await extractGame(gameFile, {romfsDir: layout.romfs, exefsDir: layout.exefs, keys: settings.keysPath,
+        onProgress: p => progress({stage: 'extract', ...p}), isCancelled: () => job.cancelled});
+    } else if (gameFolder) {
+      progress({stage: 'copy-game'});
+      await fs.promises.cp(gameFolder, layout.romfs, {recursive: true, errorOnExist: false});
+    }
+    if (job.cancelled) throw Object.assign(new Error('stopped'), {code: 'cancelled'});
+    if (modFolder) {
+      progress({stage: 'copy-mod'});
+      await fs.promises.cp(modFolder, layout.mod, {recursive: true});
+    }
+    progress({stage: 'prepare'});
+    prepareWorkspace(folder, engine);
+    settings.workspaces[engine.id] = folder;
+    saveSettings();
+    return {workspace: folder, layout, summary, files: projectFiles(folder, engine.id, gameFile), python: pythonCheck()};
+  } catch (error) {
+    // A folder this call made holds only a partial project: take it away again.
+    if (!existed) fs.rmSync(folder, {recursive: true, force: true});
+    throw Object.assign(new Error(error.code ? `${error.code}: ${error.message}` : error.message), {code: error.code});
+  } finally {
+    projectJob = null;
+  }
+});
+ipcMain.handle('choose-detect-input', async (_event, kind) => {
+  const result = await dialog.showOpenDialog(window, {properties: [kind === 'dir' ? 'openDirectory' : 'openFile']});
+  return result.canceled ? null : result.filePaths[0];
+});
+ipcMain.handle('choose-keys', async () => {
+  const result = await dialog.showOpenDialog(window, {properties: ['openFile'],
+    filters: [{name: 'prod.keys', extensions: ['keys']}, {name: 'All files', extensions: ['*']}]});
+  if (result.canceled) return null;
+  settings.keysPath = result.filePaths[0];
+  saveSettings();
+  return settings.keysPath;
 });
 ipcMain.handle('check-update', () => performUpdateCheck());
 ipcMain.handle('dismiss-update', (_event, tag) => {
@@ -193,6 +338,18 @@ ipcMain.handle('open-update', () => {
   if (lastUpdate?.status !== 'available') return false;
   return shell.openExternal(lastUpdate.url);
 });
+// True while the project's fonts.json is the one the Otomate engine ships (or an
+// earlier shipped version): the Virche Evermore set-up, not the user's own.
+function exampleFontsConfig(folder) {
+  const file = path.join(folder, 'fonts.json');
+  if (settings.engine !== 'otomate' || !fs.existsSync(file)) return false;
+  const lf = data => sha256(Buffer.from(data.toString('latin1').split('\r\n').join('\n'), 'latin1'));
+  const engine = engineById.get('otomate');
+  const shipped = path.join(enginePath(engine), 'fonts.json');
+  const known = [].concat(engine.hashes['fonts.json'] || []);
+  if (fs.existsSync(shipped)) known.push(lf(fs.readFileSync(shipped)));
+  return known.includes(lf(fs.readFileSync(file)));
+}
 ipcMain.handle('missing-files', async (_event, toolId) => {
   const folder = workspace();
   const names = jpNames(toolId, folder);
@@ -202,7 +359,7 @@ ipcMain.handle('missing-files', async (_event, toolId) => {
     const result = await runHelper(path.join(__dirname, 'find_jp.py'), names, folder);
     try { jp = JSON.parse(result.stdout.trim().split(/\r?\n/).pop() || '{}'); } catch {}
   }
-  return missingFiles(toolId, folder, jp);
+  return missingFiles(toolId, folder, jp, {exampleFonts: exampleFontsConfig(folder)});
 });
 ipcMain.handle('choose-workspace', async () => {
   const result = await dialog.showOpenDialog(window, {title: t('workspace.dialog', settings.language, {engine: activeEngine().name}),
@@ -219,8 +376,59 @@ function dialogFilters(filters) {
     && filter.extensions.every(extension => typeof extension === 'string' && /^(\*|[a-z0-9]+)$/i.test(extension)))
     .map(filter => ({name: filter.name, extensions: filter.extensions}));
 }
-ipcMain.handle('choose-path', async (_event, kind, current, filters) => {
-  const defaultPath = current || workspace();
+// The first of `relatives` that is a directory inside the project folder.
+function hintedStart(root, relatives) {
+  if (typeof root !== 'string' || !root || !Array.isArray(relatives)) return '';
+  for (const rel of relatives) {
+    if (typeof rel !== 'string' || !/^(?:[a-z0-9_-]+\/)*[a-z0-9_-]+$/i.test(rel)) continue;
+    const dir = path.join(root, rel);
+    try { if (fs.statSync(dir).isDirectory()) return dir; } catch {}
+  }
+  return '';
+}
+ipcMain.handle('file-exists', (_event, file) => {
+  if (typeof file !== 'string' || !path.isAbsolute(file)) return false;
+  try { return fs.statSync(file).isFile(); } catch { return false; }
+});
+// A path typed into a tool, absolute or relative to the project folder.
+function resolveUserPath(target) {
+  if (typeof target !== 'string' || !target.trim()) return '';
+  if (path.isAbsolute(target.trim())) return path.resolve(target.trim());
+  const root = workspace();
+  return root ? path.resolve(root, target.trim()) : '';
+}
+function pathKindOf(target) {
+  const full = resolveUserPath(target);
+  if (!full) return '';
+  try {
+    const stat = fs.statSync(full);
+    if (stat.isDirectory()) return 'dir';
+    if (stat.isFile()) return 'file';
+  } catch {}
+  return '';
+}
+ipcMain.handle('path-kind', (_event, target) => pathKindOf(target));
+// A preview image a dry run drew (font.py gen --preview), for the dialog that
+// asks before writing. PNG only, as a data URL: the page loads no file: images.
+ipcMain.handle('image-data', (_event, target) => {
+  const full = resolveUserPath(target);
+  if (!full || !/\.png$/i.test(full)) return '';
+  try {
+    const stat = fs.statSync(full);
+    if (!stat.isFile() || stat.size > 20 * 1024 * 1024) return '';
+    return `data:image/png;base64,${fs.readFileSync(full).toString('base64')}`;
+  } catch {return '';}
+});
+ipcMain.handle('reveal-path', async (_event, target) => {
+  const full = resolveUserPath(target);
+  const kind = pathKindOf(target);
+  if (!full || !kind) return t('run.missing', settings.language);
+  if (kind === 'dir') return shell.openPath(full);
+  shell.showItemInFolder(full);
+  return '';
+});
+ipcMain.handle('choose-path', async (_event, kind, current, filters, startIn) => {
+  const defaultPath = (typeof current === 'string' && current) || hintedStart(workspace(), startIn) || workspace();
   if (kind === 'save') {
     const result = await dialog.showSaveDialog(window, {defaultPath, filters: dialogFilters(filters)});
     return result.canceled ? null : result.filePath;
@@ -237,6 +445,8 @@ ipcMain.handle('choose-python', async () => {
   saveSettings();
   return {python: settings.python, check: pythonCheck()};
 });
+ipcMain.handle('check-python', () => pythonCheck());
+ipcMain.handle('open-python-download', () => shell.openExternal('https://www.python.org/downloads/'));
 ipcMain.handle('setup-python', () => {
   if (currentRun) throw new Error('Another command is already running.');
   const runId = `${Date.now()}-setup`;
@@ -275,9 +485,32 @@ ipcMain.handle('setup-python', () => {
   return {runId};
 });
 ipcMain.handle('open-workspace', () => shell.openPath(workspace()));
-ipcMain.handle('open-document', (_event, name) => {
-  if (!activeEngine().docs.some(([, doc]) => doc === name)) throw new Error('Unknown document');
-  return shell.openPath(path.join(workspace(), name));
+// A note lives in the project folder once the engine has been copied there, and
+// in the engine folder before that. Only a relative Markdown path is readable.
+let docsServer = null;
+let docsHtml = '';
+function docsPort() {
+  if (docsServer) return Promise.resolve(docsServer.address().port);
+  return new Promise((resolve, reject) => {
+    docsServer = http.createServer((_req, res) => {
+      res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store'});
+      res.end(docsHtml);
+    });
+    docsServer.listen(0, '127.0.0.1', () => resolve(docsServer.address().port));
+    docsServer.on('error', reject);
+  });
+}
+ipcMain.handle('open-documentation', async (_event, language) => {
+  const lang = language === 'vi' ? 'vi' : 'en';
+  const guide = splitGuide(fs.readFileSync(path.join(__dirname, 'guides', lang === 'vi' ? 'app.vi.md' : 'app.en.md'), 'utf8'));
+  docsHtml = documentationPage({
+    title: t('rail.docs', lang),
+    intro: guide.intro,
+    pages: guide.pages
+  });
+  const port = await docsPort();
+  await shell.openExternal(`http://127.0.0.1:${port}/`);
+  return '';
 });
 ipcMain.handle('run-tool', (_event, id, values) => {
   if (currentRun) throw new Error('Another command is already running.');
@@ -286,6 +519,7 @@ ipcMain.handle('run-tool', (_event, id, values) => {
   const {tool} = entry;
   if (!values || typeof values !== 'object') throw new Error('Missing input values.');
   const args = makeArgs(tool, values);
+  if (tool.builtin) return runBuiltin(id, tool, values, args);
   const root = path.resolve(workspace());
   const script = path.resolve(root, tool.script);
   if (!script.startsWith(root + path.sep)) throw new Error('Invalid script path.');
@@ -310,6 +544,68 @@ ipcMain.handle('run-tool', (_event, id, values) => {
   });
   return {runId};
 });
+// Tools that run inside the app instead of as a Python script. They use the
+// same run log, Stop button and history as the scripts.
+const BUILTINS = {
+  // The whole game out of an .nsp or .xci, as the project set-up does:
+  // <output>/romfs and <output>/exefs, with progress, a free-space check and a
+  // stop that removes what it had started.
+  async 'extract-game'(values, log, isCancelled) {
+    const lang = settings.language;
+    const file = String(values.game || '').trim();
+    const out = path.resolve(String(values['output folder'] || '').trim());
+    const romfsDir = path.join(out, 'romfs'), exefsDir = path.join(out, 'exefs');
+    for (const dir of [romfsDir, exefsDir]) {
+      if (fs.existsSync(dir) && fs.readdirSync(dir).length) throw new Error(`${t('project.error.not-empty', lang)} (${dir})`);
+    }
+    const made = [romfsDir, exefsDir, out].filter(dir => !fs.existsSync(dir));
+    const gb = bytes => new Intl.NumberFormat(lang === 'vi' ? 'vi-VN' : 'en-US', {minimumFractionDigits: 1, maximumFractionDigits: 1}).format(bytes / 1e9);
+    log(t('extract.start', lang, {name: path.basename(file), folder: out}));
+    let last = 0;
+    try {
+      const summary = await extractGame(file, {romfsDir, exefsDir, keys: String(values['--keys'] || '').trim() || settings.keysPath, isCancelled,
+        onProgress: p => {
+          const now = Date.now();
+          if (now - last < 2000 && p.done < p.total) return;
+          last = now;
+          log(`${p.total ? Math.floor((p.done / p.total) * 100) : 0}% · ${t('project.counts', lang, {files: p.files, count: p.count, done: gb(p.done), total: gb(p.total)})}`);
+        }});
+      log(t('extract.done', lang, {count: summary.files, total: gb(summary.bytes), romfs: romfsDir, exefs: summary.exefsDir || '-'}));
+    } catch (error) {
+      // What this run created goes; the output folder only if it made it and nothing else is in it.
+      for (const dir of made) {
+        if (dir !== out) fs.rmSync(dir, {recursive: true, force: true});
+        else if (fs.existsSync(dir) && !fs.readdirSync(dir).length) fs.rmdirSync(dir);
+      }
+      const known = {keys: 'project.error.keys', space: 'project.error.space', update: 'project.error.update', cancelled: 'project.error.cancelled'};
+      if (known[error.code]) throw Object.assign(new Error(t(known[error.code], lang, {detail: error.message})), {code: error.code});
+      throw error;
+    }
+  }
+};
+function runBuiltin(id, tool, values, args) {
+  const run = BUILTINS[tool.builtin];
+  if (!run) throw new Error('Unknown tool.');
+  settings.values[id] = values;
+  saveSettings();
+  const runId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const started = new Date().toISOString();
+  currentRun = {runId, child: null, id, cancelled: false};
+  emit('run-start', {runId, id, title: tool.title, started, command: [tool.builtin, ...args]});
+  const log = text => emit('run-output', {runId, stream: 'stdout', text: `${text}\n`});
+  const finish = (code, error) => {
+    if (error) emit('run-output', {runId, stream: 'stderr', text: `${error.message}\n`});
+    const signal = currentRun?.cancelled ? 'cancelled' : null;
+    currentRun = null;
+    settings.history.unshift({id, engine: settings.engine, title: tool.title, started, code, signal});
+    settings.history = settings.history.slice(0, 30);
+    saveSettings();
+    emit('run-end', {runId, code, signal});
+  };
+  run(values, log, () => !!currentRun?.cancelled)
+    .then(() => finish(0), error => finish(error.code === 'cancelled' ? 130 : 1, error));
+  return {runId};
+}
 ipcMain.handle('cancel-run', () => {
   if (!currentRun) return false;
   currentRun.cancelled = true;

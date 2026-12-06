@@ -35,6 +35,24 @@ function titleOf(name) {
   const words = name.replace(/^--/, '').replace(/[-_]/g, ' ').replace(/\b[a-z]+\b/g, word => acronyms[word] || word);
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
+// A field's label or help in the interface language: the catalog's `vi.args`
+// where a tool has them, else the English name and help.
+function argText(item, arg, field) {
+  const vi = language() === 'vi' ? item.vi?.args?.[arg.name]?.[field] : '';
+  return vi || (field === 'label' ? titleOf(arg.name) : arg.help);
+}
+// A tool that `follows` another (catalog: {tool, fields: {mine: theirs}}) takes
+// those fields from it: the folder step 1 saved to is the folder step 2 reads.
+// Null unless every one of them is filled in `source`.
+function handedOn(item, source) {
+  const out = {};
+  for (const [mine, theirs] of Object.entries(item.follows?.fields || {})) {
+    const value = String(source?.[theirs] ?? '').trim();
+    if (!value) return null;
+    out[mine] = value;
+  }
+  return item.follows ? out : null;
+}
 const SVG = 'http://www.w3.org/2000/svg';
 function icon(name, className = 'icon') {
   const svg = document.createElementNS(SVG, 'svg');
@@ -45,7 +63,7 @@ function icon(name, className = 'icon') {
   return svg;
 }
 const groupIcons = {Build: 'build', Fonts: 'font', Archives: 'archive', Sheets: 'sheet', Apply: 'arrow', Executable: 'terminal',
-  Diagnostics: 'diagnostics', Dump: 'download', Inspect: 'search', Text: 'sheet', Layout: 'layout', Release: 'package'};
+  Diagnostics: 'diagnostics', Dump: 'download', Inspect: 'search', Text: 'sheet', Layout: 'layout', Release: 'package', Patch: 'patch'};
 // The patch page sits in the group list next to the group whose output it shares.
 const patchAfter = {otomate: 'Build', unity: 'Text'};
 // The measure screen uses the Otomate width tools, so only that engine offers it.
@@ -84,7 +102,9 @@ function applyLanguage() {
   for (const node of document.querySelectorAll('[data-i18n]')) node.textContent = text(node.dataset.i18n);
   for (const node of document.querySelectorAll('[data-i18n-placeholder]')) node.placeholder = text(node.dataset.i18nPlaceholder);
   for (const node of document.querySelectorAll('[data-i18n-title]')) node.title = text(node.dataset.i18nTitle);
+  for (const node of document.querySelectorAll('[data-i18n-aria]')) node.setAttribute('aria-label', text(node.dataset.i18nAria));
   $('language-code').textContent = language().toUpperCase();
+  $('language-toggle').title = text('language.label');
   for (const code of ['en', 'vi']) $(`lang-${code}`).setAttribute('aria-checked', String(language() === code));
   renderTheme();
   if (pythonCheck) updatePython(pythonCheck);
@@ -96,6 +116,49 @@ function theme() { return document.documentElement.dataset.theme === 'light' ? '
 function renderTheme() {
   $('theme-toggle').setAttribute('aria-checked', String(theme() === 'dark'));
   $('theme-state').textContent = text(theme() === 'dark' ? 'theme.on' : 'theme.off');
+  $('theme-toggle').title = text('theme.dark');
+}
+const SIDEBAR_MIN = 200;
+const SIDEBAR_MAX = 480;
+const SIDEBAR_DEFAULT = 250;
+function setSidebarWidth(width, persist) {
+  const next = Math.round(Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, width)));
+  document.documentElement.style.setProperty('--sidebar-width', `${next}px`);
+  $('sidebar-resize').setAttribute('aria-valuenow', String(next));
+  if (persist) { try { localStorage.setItem('otm-sidebar-width', String(next)); } catch {} }
+  if (!$('language-menu').classList.contains('hidden')) placeLanguageMenu();
+  if (!$('settings-menu').classList.contains('hidden')) placeSettingsMenu();
+  return next;
+}
+function bindSidebarResize() {
+  const handle = $('sidebar-resize');
+  setSidebarWidth(document.querySelector('.sidebar').getBoundingClientRect().width, false);
+  handle.addEventListener('pointerdown', event => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = document.querySelector('.sidebar').getBoundingClientRect().width;
+    handle.setPointerCapture(event.pointerId);
+    document.body.classList.add('resizing-sidebar');
+    const move = ev => setSidebarWidth(startWidth + ev.clientX - startX, false);
+    const end = ev => {
+      handle.removeEventListener('pointermove', move);
+      handle.removeEventListener('pointerup', end);
+      handle.removeEventListener('pointercancel', end);
+      document.body.classList.remove('resizing-sidebar');
+      setSidebarWidth(startWidth + ev.clientX - startX, true);
+    };
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', end);
+    handle.addEventListener('pointercancel', end);
+  });
+  handle.addEventListener('dblclick', () => setSidebarWidth(SIDEBAR_DEFAULT, true));
+  handle.addEventListener('keydown', event => {
+    const current = document.querySelector('.sidebar').getBoundingClientRect().width;
+    if (event.key === 'ArrowRight') { event.preventDefault(); setSidebarWidth(current + 16, true); }
+    else if (event.key === 'ArrowLeft') { event.preventDefault(); setSidebarWidth(current - 16, true); }
+    else if (event.key === 'Home') { event.preventDefault(); setSidebarWidth(SIDEBAR_DEFAULT, true); }
+  });
 }
 function toggleTheme() {
   const next = theme() === 'dark' ? 'light' : 'dark';
@@ -103,15 +166,57 @@ function toggleTheme() {
   try { localStorage.setItem('otm-theme', next); } catch {}
   renderTheme();
 }
-function toggleLanguageMenu(open) {
-  const show = open ?? $('language-menu').classList.contains('hidden');
-  $('language-menu').classList.toggle('hidden', !show);
-  $('language-toggle').setAttribute('aria-expanded', String(show));
+function placeAnchoredMenu(menu, toggle, minWidth) {
+  const rect = toggle.getBoundingClientRect();
+  const width = Math.max(rect.width, minWidth);
+  const left = Math.min(Math.max(8, rect.left), window.innerWidth - width - 8);
+  const height = menu.offsetHeight || 140;
+  const above = rect.top - 6 - height;
+  const top = above >= 8 ? above : Math.min(rect.bottom + 6, window.innerHeight - height - 8);
+  menu.style.left = `${left}px`;
+  menu.style.width = `${width}px`;
+  menu.style.bottom = 'auto';
+  menu.style.top = `${Math.max(8, top)}px`;
 }
+function placeLanguageMenu() {
+  placeAnchoredMenu($('language-menu'), $('language-toggle'), 220);
+}
+function placeSettingsMenu() {
+  placeAnchoredMenu($('settings-menu'), $('settings-button'), 240);
+}
+function toggleSettingsMenu(open) {
+  const menu = $('settings-menu');
+  const show = open ?? menu.classList.contains('hidden');
+  if (!show && menu.contains(document.activeElement)) $('settings-button').focus();
+  menu.classList.toggle('hidden', !show);
+  $('settings-button').setAttribute('aria-expanded', String(show));
+  if (show) {
+    toggleLanguageMenu(false);
+    placeSettingsMenu();
+  }
+}
+function toggleLanguageMenu(open) {
+  const menu = $('language-menu');
+  const show = open ?? menu.classList.contains('hidden');
+  if (!show && menu.contains(document.activeElement)) $('language-toggle').focus();
+  menu.classList.toggle('hidden', !show);
+  $('language-toggle').setAttribute('aria-expanded', String(show));
+  if (show) {
+    toggleSettingsMenu(false);
+    placeLanguageMenu();
+    menu.querySelector('[aria-checked=true]')?.focus();
+  }
+}
+// The folder's name, and under it the folder it sits in (the name is not
+// repeated). The stylesheet clips that path from its start, so the nearest
+// folders stay readable.
 function updateWorkspace() {
-  $('workspace-name').textContent = state.workspace.split(/[\\/]/).pop() || text('workspace.project');
-  const parts = state.workspace.split(/[\\/]/).filter(Boolean);
-  $('workspace-path').textContent = parts.length > 2 ? `…\\${parts.slice(-2).join('\\')}` : state.workspace;
+  const trimmed = state.workspace.replace(/[\\/]+$/, '');
+  const cut = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+  $('workspace-name').textContent = trimmed.slice(cut + 1) || text('workspace.project');
+  const where = elt('bdi', '', cut > 0 ? trimmed.slice(0, cut) : trimmed.slice(0, cut + 1));
+  where.dir = 'ltr';
+  $('workspace-path').replaceChildren(where);
   $('workspace-path').title = state.workspace;
 }
 function renderEngines() {
@@ -133,8 +238,6 @@ function renderEngines() {
     choice.append(glyph, copy, radio);
     box.append(choice);
   }
-  $('engine-count').textContent = text('engine.count', {count: state.engines.length});
-  $('groups-engine').textContent = engine().name;
 }
 async function switchEngine(id) {
   if (id === state.settings.engine) return;
@@ -155,6 +258,29 @@ function updatePython(check) {
   badge.className = `runtime${check.ok ? '' : ' bad'}`;
   badge.textContent = check.ok ? text('python.ready', {version: check.version}) : text('python.needed');
   badge.title = check.ok ? state.settings.python : check.message;
+  // The footer's Python button carries the same warning on pages without the
+  // badge, in words as well as the dot: colour alone says nothing to everyone.
+  const pythonButton = $('python-button');
+  pythonButton.classList.toggle('needs-attention', !check.ok);
+  $('settings-button').classList.toggle('needs-attention', !check.ok);
+  pythonButton.title = text(check.ok ? 'rail.python' : 'rail.pythonNeeded');
+  pythonButton.querySelector('bdi').textContent = pythonButton.title;
+  promptPython();
+}
+// A Python that cannot run the engine's tools is said at once, in a dialog with
+// the fix, not left to the badge: once per engine a session, never over the
+// start page or a run. The badge and the sidebar button open it again.
+const pythonPrompted = new Set();
+function promptPython() {
+  const ready = () => pythonCheck && !pythonCheck.ok && !running && state?.settings.engineChosen && page !== 'start'
+    && !pythonPrompted.has(state.settings.engine);
+  if (ready()) whenNoDialog(() => { if (ready()) showPython(); });
+}
+// Runs `then` once no dialog is open (an update notice, say), so two never stack.
+function whenNoDialog(then) {
+  const open = document.querySelector('dialog[open]');
+  if (!open) return then();
+  open.addEventListener('close', () => whenNoDialog(then), {once: true});
 }
 function renderGroups() {
   const nav = $('groups'); nav.replaceChildren();
@@ -232,6 +358,169 @@ function captureValues() {
   }
   formValues[current.id] = values;
 }
+// A tool that writes only when given --apply (or replaces files only when
+// given --overwrite) has no checkbox for it: Run never sets it, and when the run
+// ends cleanly and says it held back (the tools print "add --apply to write
+// <where>", "them --overwrite de ghi de vao <where>"), the app asks, then runs
+// it again with the flag. A tick nobody remembers is gone.
+const CONFIRM = ['--apply', '--overwrite'];
+const confirmFlag = item => CONFIRM.find(flag => item.args.some(arg => arg.kind === 'bool' && arg.name === flag)) || '';
+let applyOffer = null;   // {id, values, output, flag} while such a run is going
+let runRequest = null;   // {id, values} for the run in progress, including a hidden --apply
+let runReveal = null;    // {id, path} after a run that left files to open
+async function offerApply(offer) {
+  const item = tools().find(t => t.id === offer.id);
+  if (!item) return;
+  const overwrite = offer.flag === '--overwrite';
+  const words = overwrite ? 'overwrite' : 'apply';
+  const where = offer.output.match(new RegExp(`${offer.flag}\\s+(?:de ghi de vao|de ghi vao|to overwrite|to write)\\s+(.+?)\\s*$`, 'm'))?.[1];
+  // What the write would replace, as "old -> backup" where a copy is kept.
+  // rrlib tools name both (the copy sits beside the old file); for a tool that
+  // names one output file, look whether it is already there: it is copied to
+  // .bak, .bak2 ... only when it is also the file the tool read.
+  let replaced = offer.output.match(/^se thay file da co[^:]*:\s*(.+?)\s*$/m)?.[1]?.split(/,\s*/) || [];
+  let kept = replaced.length > 0;
+  if (!replaced.length && where && !overwrite) {
+    const absolute = /^([a-zA-Z]:)?[\\/]/.test(where) ? where : `${state.workspace}/${where}`;
+    try {
+      if (await window.vees.fileExists(absolute)) {
+        const name = where.split(/[\\/]/).pop();
+        kept = Object.entries(offer.values).some(([field, value]) => field !== '--out' && String(value ?? '').trim() === where);
+        let backup = `${absolute}.bak`;
+        for (let n = 2; kept && n < 100 && await window.vees.fileExists(backup); n++) backup = `${absolute}.bak${n}`;
+        replaced = [kept ? `${name} -> ${backup.split(/[\\/]/).pop()}` : where];
+      }
+    } catch {}
+  }
+  const entries = replaced.map(line => {const [name, backup] = line.split(/\s*->\s*/); return {name, backup};});
+  // Each changed image beside the game's own, which the dry run saved under
+  // "anh goc de so sanh -> <folder>" (sprite.py export), to decide by looking.
+  const originals = overwrite ? offer.output.match(/^anh goc de so sanh -> (.+?)\s*$/m)?.[1] || '' : '';
+  const sides = overwrite && where ? {where, originals} : null;
+  const single = sides && entries.length === 1 ? await compareImages(sides, entries[0].name) : null;
+  // A preview the dry run drew (font.py gen --preview): look at it, then write.
+  const preview = previewOf(offer.output);
+  let previewData = '';
+  if (preview) try {previewData = await window.vees.imageData(preview);} catch {}
+  // True until the user says write, and that run starts a log of its own.
+  setLog(`${currentLog}${text('apply.declined')}\n`);
+  whenNoDialog(() => {
+    dialogContent(text(`${words}.title`), body => {
+      paragraph(body, text(`${words}.body`, {tool: toolText(item, 'title')}));
+      if (where) {paragraph(body, text(overwrite ? 'overwrite.where' : 'apply.where')); paragraph(body, where, 'mono dialog-path');}
+      if (previewData) {
+        paragraph(body, text('apply.preview'));
+        const image = elt('img', 'dialog-preview');
+        image.src = previewData; image.alt = preview; image.title = text('apply.previewOpen');
+        image.addEventListener('click', () => window.vees.revealPath(preview).catch(() => {}));
+        body.append(image);
+      }
+      // Files that get replaced stand out in a warning box: yellow while a
+      // .bak keeps the old one, red when nothing does.
+      if (replaced.length) {
+        const box = elt('div', `notice dialog-warning${!overwrite && !kept ? ' missing' : ''}`);
+        const lines = elt('div');
+        // The heading names the files (up to three); the list below has them all.
+        const names = replaced.map(line => line.split(/\s*->\s*/)[0]);
+        const heading = key => text(names.length === 1 ? `${key}One` : names.length <= 3 ? `${key}Few` : `${key}Title`,
+          {file: names[0], files: names.join(', '), count: names.length});
+        if (overwrite) lines.append(elt('strong', '', heading('overwrite.changed')), elt('div', '', text('overwrite.changed')));
+        else if (kept) lines.append(elt('strong', '', heading('apply.replace')), elt('div', '', text('apply.replaceKept')));
+        else lines.append(elt('strong', '', text('apply.replace', {file: names[0].split(/[\\/]/).pop()})));
+        for (const line of replaced) lines.append(elt('div', 'mono', line.replace(/\s*->\s*/, '  →  ')));
+        box.append(lines);
+        body.append(box);
+        if (single) compareBlock(body, single);
+      } else if (overwrite) paragraph(body, text('overwrite.same'));
+      const actions = elt('div', 'dialog-actions');
+      const add = (label, onClick, className = 'button') => actions.append(actionButton(className, label, onClick));
+      if (overwrite && entries.length) {
+        // Like a file manager: keep what was changed, replace it, or decide one by one.
+        const names = entries.map(entry => entry.name);
+        add(text('overwrite.keepAll'), () => runConfirmed(offer, {'--keep': names.join('\n')}), 'button primary');
+        add(text('overwrite.replaceAll'), () => runConfirmed(offer));
+        if (entries.length > 1) add(text('overwrite.each'), () => askEach(offer, entries, sides));
+      } else add(text(`${words}.write`), () => runConfirmed(offer), 'button primary');
+      add(text(overwrite ? 'overwrite.cancel' : 'apply.notNow'), () => $('info-dialog').close(), 'button quiet');
+      body.append(actions);
+    });
+    $('info-dialog').querySelector('.dialog-actions .primary')?.focus();
+  });
+}
+// Runs the tool again with the flag it held back for, plus what the questions chose.
+async function runConfirmed(offer, extra = {}) {
+  $('info-dialog').close();
+  const values = {...offer.values, [offer.flag]: true, ...extra};
+  try {runRequest = {id: offer.id, values}; await window.vees.run(offer.id, values);}
+  catch (error) {runRequest = null; showError(error.message);}
+}
+// One changed file at a time, as Finder asks: keep it or replace it, with a box
+// to do the same for the rest. Keep is the default; Stop writes nothing.
+// The user's image and the game's, side by side on a checkerboard so clear
+// pixels show; clicking the user's opens it in its folder.
+async function compareImages(sides, name) {
+  const load = async target => {try {return target ? await window.vees.imageData(target) : '';} catch {return '';}};
+  const mine = `${sides.where}/${name}`;
+  return {mine: await load(mine), game: await load(sides.originals && `${sides.originals}/${name}`), minePath: mine};
+}
+function compareBlock(parent, shown) {
+  const grid = elt('div', 'dialog-compare');
+  const side = (caption, data, path) => {
+    const figure = elt('figure');
+    const pane = elt('div', 'pane');
+    if (data) {
+      const image = elt('img');
+      image.src = data;
+      image.alt = caption;
+      if (path) {
+        image.title = text('overwrite.openMine');
+        image.addEventListener('click', () => window.vees.revealPath(path).catch(() => {}));
+      }
+      pane.append(image);
+    } else pane.append(elt('span', 'help', text('overwrite.noImage')));
+    figure.append(pane, elt('figcaption', '', caption));
+    grid.append(figure);
+  };
+  side(text('overwrite.mine'), shown.mine, shown.minePath);
+  side(text('overwrite.game'), shown.game, '');
+  parent.append(grid);
+}
+function askEach(offer, entries, sides) {
+  const keep = [];
+  let index = 0;
+  const step = async () => {
+    if (index >= entries.length) return runConfirmed(offer, {'--keep': keep.join('\n')});
+    const {name, backup} = entries[index];
+    const left = entries.length - index - 1;
+    const shown = sides && /\.png$/i.test(name) ? await compareImages(sides, name) : null;
+    dialogContent(text('overwrite.eachTitle', {index: index + 1, total: entries.length}), body => {
+      paragraph(body, name, 'mono dialog-file');
+      paragraph(body, text(/\.png$/i.test(name) ? 'overwrite.eachBody' : 'overwrite.eachOther'));
+      if (shown) compareBlock(body, shown);
+      if (backup) paragraph(body, text('overwrite.replaceNote', {backup}), 'help');
+      let same = null;
+      if (left) {
+        const label = elt('label', 'dialog-check');
+        same = elt('input');
+        same.type = 'checkbox';
+        label.append(same, elt('span', '', text('overwrite.sameForRest', {count: left})));
+        body.append(label);
+      }
+      const choose = keepIt => () => {
+        const upto = same?.checked ? entries.length : index + 1;
+        for (; index < upto; index++) if (keepIt) keep.push(entries[index].name);
+        step();
+      };
+      const actions = elt('div', 'dialog-actions');
+      actions.append(actionButton('button primary', text('overwrite.keepOne'), choose(true)),
+        actionButton('button', text('overwrite.replaceOne'), choose(false)),
+        actionButton('button quiet', text('overwrite.stop'), () => $('info-dialog').close()));
+      body.append(actions);
+    });
+    $('info-dialog').querySelector('.dialog-actions .primary')?.focus();
+  };
+  step();
+}
 function renderForm() {
   const current = tool();
   if (!current) return;
@@ -246,14 +535,17 @@ function renderForm() {
   $('fonts-panel').classList.toggle('hidden', !mapping);
   $('form-generic').classList.toggle('hidden', mapping);
   if (mapping) renderFonts();
-  const values = formValues[current.id] || state.settings.values[current.id] || {};
+  const values = {...(formValues[current.id] || state.settings.values[current.id] || {})};
+  if (current.follows) {
+    const given = handedOn(current, formValues[current.follows.tool] || state.settings.values[current.follows.tool]);
+    for (const [name, value] of Object.entries(given || {})) if (!String(values[name] ?? '').trim()) values[name] = value;
+  }
   $('form-fields').replaceChildren();
   $('fonts-options').replaceChildren();
   const fields = mapping ? $('fonts-options') : $('form-fields');
-  for (const [index, arg] of current.args.entries()) {
-    if (mapping && MAPPED_ARGS.includes(arg.name)) continue;
-    const field = elt('div',`field ${arg.kind === 'bool' ? 'toggle-field' : ''} ${arg.repeat || arg.help?.length > 85 ? 'wide' : ''}`);
-    const label = elt('label','',titleOf(arg.name));
+  const fieldFor = (arg, index, paired) => {
+    const field = elt('div',`field ${arg.kind === 'bool' ? 'toggle-field' : ''} ${!paired && (arg.repeat || arg.help?.length > 85) ? 'wide' : ''}`);
+    const label = elt('label','',argText(current, arg, 'label'));
     label.htmlFor = `arg-${index}`;
     if (arg.required) label.append(elt('span','required','*'));
     let input;
@@ -261,7 +553,7 @@ function renderForm() {
       input = elt('input'); input.type = 'checkbox'; input.checked = !!values[arg.name];
       input.id = `arg-${index}`; input.dataset.arg = arg.name;
       const words = elt('div'); words.append(label);
-      if (arg.help) words.append(elt('div','help',arg.help));
+      if (arg.help) words.append(elt('div','help',argText(current, arg, 'help')));
       field.append(input,words);
     } else {
       field.append(label);
@@ -276,8 +568,14 @@ function renderForm() {
         const button = elt('button','browse',label); button.type = 'button';
         button.addEventListener('click', async () => {
           try {
-            const selected = await window.vees.choosePath(kind, arg.repeat ? '' : input.value, kind === 'dir' ? [] : filtersFor(arg));
-            if (selected) input.value = arg.repeat && input.value.trim() ? `${input.value.trim()}\n${selected}` : selected;
+            const selected = await window.vees.choosePath(kind, arg.repeat ? '' : input.value, kind === 'dir' ? [] : filtersFor(arg), kind === 'file' ? startCandidates(arg) : []);
+            if (selected) {
+              const extension = companionFor(arg);
+              const other = extension && companionPath(selected, extension);
+              if (extension && (!other || !await window.vees.fileExists(other))) {
+                showError(text('field.needBody', {file: other ? other.split(/[/\\]/).pop() : `.${extension}`}));
+              } else input.value = arg.repeat && input.value.trim() ? `${input.value.trim()}\n${selected}` : selected;
+            }
             input.focus();
           } catch (error) {showError(error.message);}
         });
@@ -286,14 +584,35 @@ function renderForm() {
       if (arg.kind === 'path') {browse(text('field.chooseFile'), 'file'); browse(text('field.chooseFolder'), 'dir');}
       else if (['file','dir','save'].includes(arg.kind)) browse(text('field.browse'), arg.kind);
       field.append(row);
-      if (arg.help) field.append(elt('div','help',arg.help));
+      if (arg.help) field.append(elt('div','help',argText(current, arg, 'help')));
     }
-    fields.append(field);
+    return field;
+  };
+  for (let index = 0; index < current.args.length; index++) {
+    const arg = current.args[index];
+    if (mapping && MAPPED_ARGS.includes(arg.name)) continue;
+    if (arg.kind === 'bool' && arg.name === confirmFlag(current)) continue;
+    if (arg.hidden) continue;
+    // A font and the size that belongs to it share one row: the file on the
+    // left, the number on the right.
+    const family = /^--font-(.+)$/.exec(arg.name);
+    const next = current.args[index + 1];
+    if (family && next?.name === `--px-${family[1]}`) {
+      const pair = elt('div', 'field-pair');
+      pair.append(fieldFor(arg, index, true), fieldFor(next, index + 1, true));
+      fields.append(pair);
+      index++;
+      continue;
+    }
+    fields.append(fieldFor(arg, index, false));
   }
   checkMissing();
+  renderRunReveal();
   if (engine().id === 'otomate' && WIDTH_TOOLS.includes(current.id)) showWidths($('form-widths'));
   else $('form-widths').classList.add('hidden');
-  $('run-hint').textContent = `${current.script}${current.prefix.length ? ' ' + current.prefix.join(' ') : ''} · ${state.workspace}`;
+  // A built-in tool has no script and does not run in the project folder.
+  $('run-hint').textContent = current.builtin ? text('tool.builtin')
+    : `${current.script}${current.prefix.length ? ' ' + current.prefix.join(' ') : ''} · ${state.workspace}`;
   $('run-button').disabled = running;
   $('cancel-button').disabled = !running;
 }
@@ -310,27 +629,42 @@ function openToolWith(id, values, replace = false) {
 }
 // The red notice for files a tool reads from the project folder and cannot find.
 // The likeliest cause is a wrong project folder, so it asks about that first.
-function renderMissing(container, missing) {
-  container.classList.toggle('hidden', !missing.length);
-  container.replaceChildren();
-  if (!missing.length) return;
-  const body = elt('div');
-  const actions = elt('div', 'missing-actions');
-  const change = elt('button', 'button primary', text('missing.change'));
-  change.type = 'button';
-  change.addEventListener('click', chooseWorkspace);
-  const open = elt('button', 'button', text('workspace.open'));
-  open.type = 'button';
-  open.addEventListener('click', async () => {const error = await window.vees.openWorkspace(); if (error) showError(error);});
-  actions.append(elt('code', 'missing-folder mono', state.workspace), change, open);
+function missingList(items) {
   const list = elt('ul', 'missing-list');
-  for (const item of missing) {
+  for (const item of items) {
     const row = elt('li');
     row.append(elt('code', 'mono', item.path.replace(/\//g, '\\')), elt('span', '', ` · ${text(`missing.hint.${item.hint}`)}`));
     list.append(row);
   }
-  body.append(elt('strong', '', text('missing.title', {count: missing.length})), elt('div', 'missing-where', text('missing.where')),
-    actions, elt('div', 'missing-files', text('missing.files')), list, elt('div', 'missing-next', text('missing.next')));
+  return list;
+}
+function renderMissing(container, all) {
+  // Fonts named by the example fonts.json are that set-up's choice, not a need of
+  // every game: they get a quieter note of their own, and alone they are no error.
+  const missing = all.filter(item => item.hint !== 'example-font');
+  const examples = all.filter(item => item.hint === 'example-font');
+  container.classList.toggle('hidden', !all.length);
+  container.classList.toggle('missing', missing.length > 0);
+  container.replaceChildren();
+  if (!all.length) return;
+  const body = elt('div');
+  if (missing.length) {
+    const actions = elt('div', 'missing-actions');
+    const change = elt('button', 'button primary', text('missing.change'));
+    change.type = 'button';
+    change.addEventListener('click', chooseWorkspace);
+    const open = elt('button', 'button', text('workspace.open'));
+    open.type = 'button';
+    open.addEventListener('click', async () => {const error = await window.vees.openWorkspace(); if (error) showError(error);});
+    actions.append(elt('code', 'missing-folder mono', state.workspace), change, open);
+    body.append(elt('strong', '', text('missing.title', {count: missing.length})), elt('div', 'missing-where', text('missing.where')),
+      actions, elt('div', 'missing-files', text('missing.files')), missingList(missing), elt('div', 'missing-next', text('missing.next')));
+  }
+  if (examples.length) {
+    const note = elt('div', missing.length ? 'missing-examples' : '');
+    note.append(elt('strong', '', text('missing.example.title')), elt('div', 'missing-example-body', text('missing.example.body')), missingList(examples));
+    body.append(note);
+  }
   container.append(body);
 }
 async function checkMissing() {
@@ -557,8 +891,12 @@ function renderMeasure() {
   fillSelect($('measure-font'), Object.entries(MEASURE_FONTS).map(([value, n]) => [value, text('measure.fontOption', {n})]), measure.font);
   fillSelect($('measure-screen'), MEASURE_SCREENS.map(value => [value, text(`measure.screen.${value}`)]), measure.screen);
   $('measure-stage').classList.toggle('hidden', !measure.image);
-  if (!measure.image) {$('measure-result').classList.add('hidden'); return;}
-  const img = $('measure-img');
+  if (!measure.image) {
+    $('measure-result').classList.add('hidden');
+    $('measure-img')?.remove();
+    return;
+  }
+  const img = ensureMeasureImage();
   if (img.dataset.src !== measure.image.path) {img.src = measure.image.dataUrl; img.dataset.src = measure.image.path;}
   $('measure-canvas').classList.toggle('zoomed', measure.zoomed);
   $('measure-zoom').textContent = text(measure.zoomed ? 'measure.zoomOut' : 'measure.zoomIn');
@@ -624,10 +962,24 @@ function fillSelect(select, options, value) {
   select.value = value;
 }
 // Vertical lines at each clicked x, and dashed spans for the line and the box.
+function ensureMeasureImage() {
+  let img = $('measure-img');
+  if (!img) {
+    img = document.createElement('img');
+    img.id = 'measure-img';
+    img.addEventListener('click', measureClick);
+    img.addEventListener('load', renderMeasureMarks);
+    $('measure-frame').prepend(img);
+  }
+  const name = measure.image?.path?.split(/[\\/]/).pop();
+  img.alt = name || text('measure.image');
+  return img;
+}
 function renderMeasureMarks() {
   const marks = $('measure-marks');
+  const img = $('measure-img');
   marks.replaceChildren();
-  const width = $('measure-img').naturalWidth;
+  const width = img?.naturalWidth;
   if (!width) return;
   const at = x => `${(x / width) * 100}%`;
   measure.points.forEach((x, index) => {
@@ -968,6 +1320,42 @@ function updateFontsReady() {
   $('fonts-run').disabled = running || !!problem;
   $('fonts-stop').disabled = !running;
 }
+function pathText(file) {
+  const node = elt('span', 'mono');
+  for (const part of String(file).split(/([\\/])/)) {
+    node.append(part);
+    if (part === '/' || part === '\\') node.append(document.createElement('wbr'));
+  }
+  return node;
+}
+function revealButton(target, onError, className = 'button') {
+  const button = actionButton(className, '', async () => {
+    try {
+      const error = await window.vees.revealPath(target);
+      if (error) onError(error);
+    } catch (error) { onError(error.message); }
+  });
+  const showKey = state.platform === 'darwin' ? 'run.show.darwin' : state.platform === 'win32' ? 'run.show.win32' : 'run.show';
+  button.append(icon('folder'), elt('bdi', '', text(showKey)));
+  return button;
+}
+function renderRunReveal() {
+  const box = $('run-reveal');
+  const current = tool();
+  const show = !!(runReveal && current && runReveal.id === current.id && !running);
+  box.classList.toggle('hidden', !show);
+  box.replaceChildren();
+  if (!show) return;
+  const body = elt('div', 'hint-body');
+  if (runReveal.path) {
+    const words = elt('span');
+    words.append(elt('strong', '', text('run.saved')), pathText(runReveal.path));
+    body.append(words, revealButton(runReveal.path, showError, runReveal.next ? 'button' : 'button primary'));
+  }
+  const next = runReveal.next && tools().find(item => item.id === runReveal.next);
+  if (next) body.append(actionButton('button primary', text('run.next', {tool: toolText(next, 'title')}), () => openTool(next.id)));
+  box.append(body);
+}
 function showFontsError(message) {
   fontPage.result = {error: message};
   renderFontsResult();
@@ -988,6 +1376,7 @@ function renderFontsResult() {
     box.className = 'notice done';
     const body = elt('div', 'hint-body');
     body.append(elt('span', '', text('fonts.done', {files: result.made.join(', ')})));
+    if (result.output) body.append(revealButton(result.output, showError));
     const repack = tools().find(item => item.id === 'cpk-repack');
     if (repack) {
       const open = actionButton('button', '', () => openToolWith('cpk-repack',
@@ -1072,34 +1461,74 @@ function dialogContent(title, build, wide = false) {
   $('info-dialog').classList.toggle('wide', wide);
   $('dialog-title').textContent = title;
   const body = $('dialog-body');body.replaceChildren();build(body);
-  $('info-dialog').showModal();
+  if (!$('info-dialog').open) $('info-dialog').showModal();
 }
 function paragraph(parent, text, cls = '') {parent.append(elt('p',cls,text));}
 function action(parent, label, callback) {const b=elt('button','',label); b.type='button';b.addEventListener('click', callback);parent.append(b);}
-function showDocs() {
-  dialogContent(text('rail.docs'), body => {
-    paragraph(body,text('docs.body', {engine: engine().name}));
-    paragraph(body,text('docs.flow', {flow: (language() === 'vi' && engine().vi?.flow) || engine().flow}));
-    for (const [label,name] of engine().docs) {
-      action(body,(language() === 'vi' && engine().vi?.docs[name]) || label,async()=>{const error=await window.vees.openDocument(name);if(error)showError(error);});
-    }
-  });
+async function showDocs() {
+  try {
+    const error = await window.vees.openDocumentation(language());
+    if (error) showError(error);
+  } catch (error) { showError(error.message); }
 }
+// The names pip installs, for the modules whose import name differs.
+const PIP_NAMES = {PIL: 'Pillow', Crypto: 'pycryptodome', fontTools: 'fonttools'};
+// Three cases, each with its own fix first: no Python that starts (install it),
+// Python without the engine's packages (the app sets them up), or all ready.
 function showPython() {
-  dialogContent(text('rail.python'), body => {
-    paragraph(body,text('python.body', {engine: engine().name, modules: engine().modules.join(', ')}));
-    paragraph(body,text('python.current', {path: state.settings.python}),'mono');
-    action(body,text('python.setup'), async () => {
-      try {await window.vees.setupPython();$('info-dialog').close();}
-      catch(error){showError(error.message);}
-    });
-    action(body,text('python.choose'), async () => {
-      try {
-        const result=await window.vees.choosePython();
-        if(result){state.settings.python=result.python;updatePython(result.check);$('info-dialog').close();}
-      } catch(error){showError(error.message);}
-    });
+  const check = pythonCheck || {ok: false, found: false, missing: [], message: ''};
+  if (!check.ok) pythonPrompted.add(state.settings.engine);
+  const title = check.ok ? text('rail.python') : text(check.found ? 'python.packagesTitle' : 'python.missingTitle');
+  dialogContent(title, body => {
+    const actions = elt('div', 'dialog-actions');
+    const add = (label, onClick, className = 'button') => {
+      const node = elt('button', className, label);
+      node.type = 'button';
+      node.addEventListener('click', onClick);
+      actions.append(node);
+    };
+    if (!check.found && !check.ok) {
+      paragraph(body, text('python.notFound', {engine: engine().name, path: state.settings.python}));
+      if (check.message) paragraph(body, check.message.split(/\r?\n/).filter(Boolean).slice(-2).join('\n'), 'mono python-error');
+      paragraph(body, text('python.install'));
+      add(text('python.download'), () => window.vees.openPythonDownload(), 'button primary');
+      add(text('python.recheck'), recheckPython);
+      add(text('python.choose'), choosePython);
+    } else if (!check.ok) {
+      paragraph(body, text('python.missingPackages', {engine: engine().name, version: check.version,
+        packages: check.missing.map(name => PIP_NAMES[name] || name).join(', ')}));
+      paragraph(body, text('python.setupHow'));
+      add(text('python.setup'), setupPython, 'button primary');
+      add(text('python.choose'), choosePython);
+    } else {
+      paragraph(body, text('python.readyBody', {engine: engine().name, version: check.version}));
+      paragraph(body, text('python.current', {path: state.settings.python}), 'mono');
+      add(text('python.reinstall'), setupPython);
+      add(text('python.choose'), choosePython);
+    }
+    if (!check.ok) add(text('update.later'), () => $('info-dialog').close(), 'button quiet');
+    body.append(actions);
   });
+  $('info-dialog').querySelector('.dialog-actions .primary')?.focus();
+}
+async function setupPython() {
+  try {await window.vees.setupPython();$('info-dialog').close();}
+  catch(error){showError(error.message);}
+}
+async function choosePython() {
+  try {
+    const result = await window.vees.choosePython();
+    if (!result) return;
+    state.settings.python = result.python;
+    updatePython(result.check);
+    if (result.check.ok) $('info-dialog').close(); else showPython();
+  } catch(error){showError(error.message);}
+}
+async function recheckPython() {
+  try {
+    updatePython(await window.vees.checkPython());
+    if (pythonCheck.ok) $('info-dialog').close(); else showPython();
+  } catch(error){showError(error.message);}
 }
 
 async function start() {
@@ -1112,12 +1541,35 @@ async function start() {
   $('lang-en').addEventListener('click', () => {toggleLanguageMenu(false); chooseLanguage('en');});
   $('lang-vi').addEventListener('click', () => {toggleLanguageMenu(false); chooseLanguage('vi');});
   $('language-toggle').addEventListener('click', () => toggleLanguageMenu());
-  document.addEventListener('click', event => {if (!$('language-switcher').contains(event.target)) toggleLanguageMenu(false);});
-  document.addEventListener('keydown', event => {if (event.key === 'Escape') toggleLanguageMenu(false);});
+  $('language-menu').addEventListener('keydown', event => {
+    const items = [...$('language-menu').querySelectorAll('[role=menuitemradio]')];
+    const index = items.indexOf(document.activeElement);
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return;
+    event.preventDefault();
+    const next = event.key === 'ArrowDown' ? (index + 1) % items.length
+      : event.key === 'ArrowUp' ? (index - 1 + items.length) % items.length
+      : event.key === 'Home' ? 0 : items.length - 1;
+    items[next]?.focus();
+  });
+  $('settings-button').addEventListener('click', () => toggleSettingsMenu());
+  $('python-button').addEventListener('click', () => toggleSettingsMenu(false));
+  $('check-updates').addEventListener('click', () => toggleSettingsMenu(false));
+  document.addEventListener('click', event => {
+    if (!$('language-switcher').contains(event.target)) toggleLanguageMenu(false);
+    if (!$('settings-switcher').contains(event.target)) toggleSettingsMenu(false);
+  });
+  document.addEventListener('keydown', event => {if (event.key === 'Escape') {toggleLanguageMenu(false); toggleSettingsMenu(false);}});
+  window.addEventListener('resize', () => {
+    if (!$('language-menu').classList.contains('hidden')) placeLanguageMenu();
+    if (!$('settings-menu').classList.contains('hidden')) placeSettingsMenu();
+  });
+  document.querySelector('.sidebar').addEventListener('scroll', () => {
+    if (!$('language-menu').classList.contains('hidden')) placeLanguageMenu();
+    if (!$('settings-menu').classList.contains('hidden')) placeSettingsMenu();
+  }, {passive: true});
   $('theme-toggle').addEventListener('click', toggleTheme);
+  bindSidebarResize();
   $('measure-pick').addEventListener('click', chooseMeasureImage);
-  $('measure-img').addEventListener('click', measureClick);
-  $('measure-img').addEventListener('load', renderMeasureMarks);
   $('measure-redo').addEventListener('click', () => {measure.points = []; measure.justSaved = ''; renderMeasure();});
   $('measure-zoom').addEventListener('click', () => {measure.zoomed = !measure.zoomed; renderMeasure();});
   $('measure-text').addEventListener('input', event => {measure.text = event.target.value; renderMeasureResult();});
@@ -1136,6 +1588,7 @@ async function start() {
   $('open-folder').addEventListener('click', async () => {const error=await window.vees.openWorkspace();if(error)showError(error);});
   $('docs-button').addEventListener('click',showDocs);
   $('python-button').addEventListener('click',showPython);
+  $('python-status').addEventListener('click',showPython);
   $('dialog-close').addEventListener('click',()=>$('info-dialog').close());
   $('clear-log').addEventListener('click',()=>setLog(''));
   $('tool-form').addEventListener('submit',event=>event.preventDefault());
@@ -1148,19 +1601,25 @@ async function start() {
     if(running)return;
     captureValues();
     const current = tool();
+    const values = {...formValues[current.id]};
+    applyOffer = null;
+    const flag = confirmFlag(current);
+    if (flag) {delete values[flag]; applyOffer = {id: current.id, values, output: '', flag};}
     try {
-      await window.vees.run(current.id,formValues[current.id]);
-    } catch(error){showError(error.message);}
+      runRequest = {id: current.id, values};
+      await window.vees.run(current.id,values);
+    } catch(error){applyOffer = null; runRequest = null; showError(error.message);}
   });
   $('cancel-button').addEventListener('click',async()=>{await window.vees.cancel();});
   window.vees.on('run-start',event=>{
-    running=true;render();setLog(`$ ${event.command.map(x=>/\s/.test(String(x))&&/\s/.test(x)?JSON.stringify(x):x).join(' ')}\n\n`);
+    running=true;runReveal=null;render();setLog(`$ ${event.command.map(x=>/\s/.test(String(x))&&/\s/.test(x)?JSON.stringify(x):x).join(' ')}\n\n`);
     if (event.id === 'patch') {$('patch-log').textContent = ''; patchStage = 'working'; patchPhase = 0;}
     status('status.running','running');
     render();
   });
   window.vees.on('run-output',event=>{
     setLog(currentLog+event.text);
+    if (applyOffer) applyOffer.output += event.text;
     if (page === 'patch') {
       $('patch-log').textContent += event.text;
       $('patch-log-card').classList.remove('hidden');
@@ -1168,19 +1627,36 @@ async function start() {
       if (phase) {patchPhase = PHASES.indexOf(phase[1]); renderTasks();}
     }
   });
-  window.vees.on('run-end',event=>{
+  window.vees.on('run-end',async event=>{
     running=false;const ok=event.code===0;
     setLog(`${currentLog}\n${ok?text('log.success'):event.signal?text('status.stopped'):text('log.exit', {code: event.code})}\n`);
     status(ok?'status.complete':event.signal?'status.stopped':'status.failed',ok?'success':'failed');
+    // A run that held back and is about to ask has written nothing yet.
+    const asking = !!(applyOffer && ok && !event.id && applyOffer.output.includes(applyOffer.flag));
+    if (!event.id && !asking) {
+      const current = tool();
+      const values = current && runRequest?.id === current.id ? runRequest.values : {};
+      const target = ok && current ? outputTarget(current, values) : '';
+      let kind = '';
+      try { kind = target ? await window.vees.pathKind(target) : ''; } catch { kind = ''; }
+      // The tool that follows this one gets its fields now, and a button to it.
+      const next = ok && current ? tools().find(item => item.follows?.tool === current.id && handedOn(item, values)) : null;
+      if (next) formValues[next.id] = {...(formValues[next.id] || state.settings.values[next.id] || {}), ...handedOn(next, values)};
+      runReveal = (kind || next) && current ? {id: current.id, path: kind ? target : '', next: next?.id} : null;
+    }
     if (event.id === 'patch') applyPatchResult(event);
     else {
       if (event.id === 'fonts') fontPage.result = event;
       render();
     }
+    const offer = applyOffer;
+    applyOffer = null;
+    if (asking) offerApply(offer);
     window.vees.state().then(fresh=>{state.settings=fresh.settings;state.workspace=fresh.workspace;updatePython(fresh.python);}).catch(()=>{});
   });
   $('tour-button').addEventListener('click', tour.start);
-  tour.firstRun();
+  // A Python prompt opened above goes first; the tour waits until it is closed.
+  whenNoDialog(() => tour.firstRun());
 }
 function chooseLanguage(next) {
   if (languageChange().workbookPath) return;
@@ -1264,4 +1740,4 @@ async function startPatch(confirmed) {
     applyPatchResult(result);
   } catch (error) {running = false; showPatchError(error.message); render();}
 }
-start().catch(error=>{document.body.textContent=`Unable to start Otome Translator: ${error.message}`;});
+start().catch(error=>{document.body.textContent=`Unable to start OTOME TRANSLATOR: ${error.message}`;});

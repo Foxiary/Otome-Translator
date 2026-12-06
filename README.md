@@ -1,11 +1,12 @@
 # Otome Translator (OTM)
 
-Ứng dụng Electron để Việt hóa game otome trên Switch, với hai bộ công cụ (engine) chuyển qua lại ngay trên thanh bên trái:
+Ứng dụng Electron để Việt hóa game otome trên Switch. Cách vào nhanh nhất: **thả file game** (`.nsp`, `.xci`, thư mục RomFS, thư mục mod hoặc một file lẻ) vào cửa sổ, app tự nhận engine, chuyển sang bộ công cụ đó và điền sẵn đường dẫn vào các ô còn trống. Lần đầu mở app (chưa từng chọn engine), app mở vào màn hình bắt đầu chỉ hỏi file game; ai đã biết engine thì mở mục **Tự chọn engine** ở đó để vào thẳng bộ công cụ. Bước tiếp theo là thư mục dự án: **bắt đầu từ đầu** (app tự giải nén toàn bộ RomFS và ExeFS từ `.nsp`/`.xci` bằng `prod.keys`, hoặc chép thư mục mà Ryujinx đã giải nén qua Extract Data → RomFS), **tiếp tục bản mod có sẵn** (chép bản mod vào `mod/` của dự án mới), hoặc **mở dự án đã có**. Một dự án gồm bộ công cụ của engine, file game gốc (engine Otomate đặt RomFS ở gốc dự án như VE-ES quy ước; engine khác ở `game/romfs/`; ExeFS ở `game/exefs/`) và `mod/romfs/`, `mod/exefs/` chỉ chứa file mod. Sau đó danh sách ba engine nằm ở mục **Chọn thủ công** trên thanh bên trái:
 
 | engine | dành cho | công cụ |
 |---|---|---|
 | **Otomate** | game Otomate / Idea Factory: container CRI `.cpk`, kịch bản `STCM2L`, cơ sở dữ liệu `.gbin`/`.gstr`, font bitmap `.ffu` | 34, từ [VE-ES](https://github.com/Foxiary/VE-ES) |
 | **Unity** | game Unity IL2CPP: bundle và `.assets` (UnityPy), TextAsset JSON, khung chữ và font TextMeshPro (cả font tĩnh), hằng chuỗi IL2CPP, bản vá IPS32 | 22, rút từ [ul-vi-patch](https://github.com/Foxiary/ul-vi-patch) |
+| **rrlib** | Matsurika no Kei -kEi- Tenmei Iniden: mục lục RSON `script.memfs`, gói `script.membody`, kịch bản `.tat` (KUV), tag `#P`/`#T`/`#KW` | 14 |
 
 Mỗi engine có workspace, giá trị biểu mẫu và tài liệu riêng; đổi engine không làm mất gì của engine kia. Giao diện cung cấp biểu mẫu, chọn tệp, nhật ký trực tiếp và nút dừng cho từng thao tác dòng lệnh.
 
@@ -42,7 +43,8 @@ Chỉ những bản build trên GitHub Actions từ mã nguồn công khai của
 Ứng dụng không gửi thông tin nào lên mạng, trừ ba trường hợp sau:
 
 - Khi mở app và mỗi ngày một lần, app hỏi API công khai của GitHub (`api.github.com/repos/Foxiary/VE-ES/commits`) xem commit mới nhất của VE-ES là gì. Yêu cầu này không kèm dữ liệu nào của người dùng.
-- Khi người dùng bấm **Set up Python packages**, `pip` tải thư viện từ PyPI.
+- Khi người dùng bấm **Install the packages** trong hộp thoại Python, `pip` tải thư viện từ PyPI.
+- Khi người dùng bấm **Download Python**, trình duyệt mở `python.org/downloads`.
 - Khi người dùng bấm **View changes**, trình duyệt mở trang commit trên GitHub.
 
 Workspace, bảng dịch và dữ liệu game chỉ nằm trên máy người dùng.
@@ -50,9 +52,9 @@ Workspace, bảng dịch và dữ liệu game chỉ nằm trên máy người d�
 ## Chạy từ mã nguồn
 
 1. Cài Node.js và Python 3.
-2. Clone kèm submodule engine: `git clone --recursive https://github.com/Foxiary/Otome-Translator.git`. Nếu đã clone rồi thì chạy `git submodule update --init`.
+2. Clone kèm engine Otomate: `git clone --recurse-submodules=engines/otomate https://github.com/Foxiary/Otome-Translator.git`. Nếu đã clone rồi thì chạy `git submodule update --init engines/otomate`. Hai submodule trong `projects/` không cần để chạy app.
 3. Trong thư mục repo, chạy `npm install` rồi `npm start`.
-4. Trong ứng dụng, chọn **Python environment → Set up Python packages** để tạo môi trường riêng và cài thư viện cho cả hai engine (Pillow, fontTools, openpyxl, NumPy, UnityPy, pycryptodome, lz4). Bạn cũng có thể chọn một Python đã cài các thư viện này.
+4. Nếu Python chưa chạy được công cụ của engine đang dùng, app tự mở hộp thoại Python. Khi máy chưa có Python, hộp thoại chỉ chỗ tải về rồi kiểm tra lại. Khi thiếu thư viện, bấm **Install the packages** để tạo môi trường riêng và cài thư viện cho mọi engine (Pillow, fontTools, openpyxl, NumPy, UnityPy, pycryptodome, lz4). Bạn cũng có thể chọn một Python đã cài các thư viện này. Hộp thoại mở lại được bằng nhãn trạng thái Python ở góc trên hoặc nút **Python environment**.
 5. Chọn thư mục chứa dữ liệu dự án trong **Workspace**. Xem **Source documentation** để biết bố cục và quy trình dịch.
 
 Nếu npm chặn bước cài Electron, chạy `npm approve-scripts electron` và `node node_modules/electron/install.js` một lần.
@@ -69,14 +71,19 @@ Nếu npm chặn bước cài Electron, chạy `npm approve-scripts electron` v�
 
 - `engines/otomate/` là submodule của [Foxiary/VE-ES](https://github.com/Foxiary/VE-ES), hiện ở commit `08807f7`.
 - `engines/unity/` nằm ngay trong repo này. Xem `engines/unity/README.md`; mỗi công cụ đã được chạy trên dữ liệu UNLOGICAL thật và so với bản Việt hóa đã phát hành (`engines/unity/tools/README.md`).
+- `engines/rrlib/` là bộ công cụ cho Matsurika no Kei -kEi- Tenmei Iniden, game có kịch bản dạng `script.memfs` / `script.membody`. Xem `engines/rrlib/README.md`, và `engines/rrlib/CLAUDE.md` cho định dạng file.
+- `projects/ul-vi-patch/` là submodule của [Foxiary/ul-vi-patch](https://github.com/Foxiary/ul-vi-patch). `projects/CxM-VI/` là submodule của [Foxiary/CxM-VI](https://github.com/Foxiary/CxM-VI). Cả hai không được đóng vào bản cài. Lấy về bằng `git submodule update --init projects/ul-vi-patch projects/CxM-VI`.
 
-Danh mục công cụ của từng engine nằm ở `src/catalog-otomate.js` và `src/catalog-unity.js`; `src/engines.js` khai báo engine, thư mục chép vào workspace, tài liệu và thư viện Python cần có.
+Danh mục công cụ của từng engine nằm ở `src/catalog-otomate.js`, `src/catalog-unity.js` và `src/catalog-rrlib.js`; `src/engines.js` khai báo engine, thư mục chép vào workspace, tài liệu và thư viện Python cần có.
+
+Công cụ chạy từ bản chép trong workspace, không chạy từ `engines/`. Mỗi lần mở app hoặc chọn workspace, `src/engine-copy.js` chép file còn thiếu và thay file chưa bị sửa. Một file được coi là chưa bị sửa khi nó giống một bản cũ có trong `src/engine-update*.json`, hoặc giống đúng bản app đã chép vào đó lần trước (ghi trong `engine-copies.json` ở thư mục dữ liệu của app). File người dùng đã sửa thì được giữ. Sau khi sửa file nào mà unity hoặc rrlib chép vào workspace, chạy `node scripts/update-engine-hashes.js` rồi commit cùng; `npm run check` báo lỗi nếu quên.
+
+Phần nhận diện engine nằm ở `src/detect-engine.js`. Nó chỉ đọc tên file và vài byte đầu file. Với `.nsp` và `.xci`, nó chỉ giải mã header NCA và mục lục RomFS bằng `prod.keys` (tìm ở `~/.switch/` và thư mục `system` của Ryujinx, hoặc chọn tay), nên file game 4–6 GB cũng chỉ mất dưới 0,1 giây. XCI đi qua header `HEAD` và hai lớp HFS0 (gốc → `secure`) rồi dùng chung phần đọc NCA. Chưa đọc được `.nsz`, `.xcz`, và file cập nhật tách riêng (cần bản game gốc). Phần giải nén nằm ở `src/game-extract.js`: đọc theo khối 8 MB để cửa sổ không bị treo, có tiến độ, dừng được, kiểm dung lượng trống trước; bản USA của Code: Realize (3,55 GB) giải nén trong khoảng 6 giây. `scripts/test-detect-engine.js` tự dựng một NSP và một XCI mã hoá bằng khoá ngẫu nhiên để kiểm cả đường giải mã lẫn giải nén. Muốn thêm engine mới vào phần nhận diện thì thêm dấu hiệu tên file và byte đầu vào `PATH_RULES` và `magicOf()`.
 
 Để lên bản VE-ES mới:
 
-1. Ghi hash SHA-256 (sau khi đổi CRLF thành LF) của các file sắp bị thay vào `src/engine-update.json`. Workspace nào còn giữ đúng bản cũ đó sẽ được chép bản mới khi mở app.
-2. `git -C engines/otomate pull origin master`, rồi commit con trỏ submodule mới.
-3. Sửa `SOURCE_COMMIT` trong `src/main.js` thành commit đó.
+1. `git -C engines/otomate pull origin master`, rồi chạy `node scripts/update-engine-hashes.js` để ghi hash của mọi bản cũ vào `src/engine-update.json`, và commit cùng con trỏ submodule mới. Workspace nào còn giữ đúng một bản cũ sẽ được chép bản mới khi mở app.
+2. Sửa `SOURCE_COMMIT` trong `src/main.js` thành commit đó.
 
 ## Thông báo cập nhật
 
