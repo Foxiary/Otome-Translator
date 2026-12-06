@@ -25,6 +25,7 @@ import ystb  # noqa: E402
 from openpyxl import load_workbook  # noqa: E402
 
 KEY = 0x1bbc3bde
+JUMP = 5          # the instruction number a built jump targets
 DATA = 'ゲームデータ'
 
 
@@ -53,14 +54,15 @@ def tok(s):
 
 
 def build_ybn(insts):
-    """insts: [(opcode, [(value, type, token bytes or None)])]. A None token is a jump
-    pointer: no bytes of its own, it points at the data of the next instruction."""
+    """insts: [(opcode, [(value, type, token bytes or None)])]. A None token is a jump:
+    its size field is the target instruction number (JUMP), and it points at the data of the
+    next instruction."""
     code, args, res = b'', b'', b''
     for op, alist in insts:
         code += struct.pack('<BBH', op, len(alist), 0)
         for v, t, b in alist:
             if b is None:
-                args += struct.pack('<HHII', v, t, 5, len(res))
+                args += struct.pack('<HHII', v, t, JUMP, len(res))
             else:
                 args += struct.pack('<HHII', v, t, len(b), len(res))
                 res += b
@@ -199,15 +201,34 @@ class FormatTests(unittest.TestCase):
         self.assertEqual(y.to_bytes(), data)
         self.assertEqual(ystb.find_key([data, YSBIN['ysbin\\yst00004.ybn']]), KEY)
         i = [i for i, s in y.strings() if s == 'ウィリアム'][1]
-        ptr = [a for a in y.args if a[0] == 0 and a[1] == 0 and a[2] == 5]
+        ptr = [a for a in y.args if a[0] == 0 and a[1] == 0 and a[2] == JUMP]
         before = [a[3] for a in ptr]
         y.set_string(i, 'William Longer Name')
         z = ystb.Ystb(y.to_bytes(), KEY)
         self.assertEqual(z.string(i), 'William Longer Name')
         self.assertEqual([s for _, s in z.strings()][:3], ['es.CHAR.NAME.MARK.SET', '「', 'es.CHAR.NAME'])
         delta = len('William Longer Name') - len('ウィリアム'.encode('cp932'))
-        after = [a[3] for a in z.args if a[0] == 0 and a[1] == 0 and a[2] == 5]
+        after = [a[3] for a in z.args if a[0] == 0 and a[1] == 0 and a[2] == JUMP]
         self.assertEqual(after, [b + delta for b in before])   # pointers past the string moved with it
+        self.assertEqual(len(after), len(before))              # and every jump still has its target
+
+    def test_jump_targets_are_not_ranges(self):
+        # A jump (value 0, type 0) keeps its target instruction number in the size field. Treating it as
+        # a length changed it whenever that 'range' touched an edited string, and a patched game spun
+        # forever in a loop whose jump had moved (yst00038.ybn of Monochrome Wizard).
+        data = YSBIN['ysbin\yst00001.ybn']
+        y = ystb.Ystb(data, KEY)
+        i = [i for i, s in y.strings() if s == '「'][0]
+        start, end = y.args[i][3], y.args[i][3] + y.args[i][2]
+        jumps = [k for k, a in enumerate(y.args) if (a[0], a[1]) == (0, 0)]
+        y.args[jumps[0]] = [0, 0, end - start + 1, start - 1]    # 'range' ends inside the string, near its end
+        y.args[jumps[1]] = [0, 0, 3, end + 1]                    # points past the string
+        y.set_string(i, 'ウィリアムウィリアムウィリアム')
+        z = ystb.Ystb(y.to_bytes(), KEY)
+        delta = len('ウィリアムウィリアムウィリアム'.encode('cp932')) - (end - start - 5)   # token = 'M' + u16 + 2 quotes + text
+        self.assertEqual([z.args[k][2] for k in jumps[:2]], [end - start + 1, 3])    # targets untouched
+        self.assertEqual(z.args[jumps[0]][3], start - 1)                                # before the string: stays
+        self.assertEqual(z.args[jumps[1]][3], end + 1 + delta)                          # after it: moves with the data
 
 
 class RoundTrip(unittest.TestCase):

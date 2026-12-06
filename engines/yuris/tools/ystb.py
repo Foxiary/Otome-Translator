@@ -9,7 +9,10 @@ per-game 32-bit key; a trailing 1-3 bytes use the key's low bytes):
     header   "YSTB", version, instruction count, code size, args size, resources size,
              offsets size, 0
     code     4 bytes per instruction: opcode, argument count, u16
-    args     12 bytes each: value u16, type u16, size u32, offset u32 (into resources)
+    args     12 bytes each: value u16, type u16, size u32, offset u32 (into resources).
+             An argument with value 0 and type 0 is a JUMP: its "size" is the number of the
+             instruction to jump to, not a length (always <= the instruction count; checked
+             on all 9528 of them in Monochrome Wizard), and only its offset is a resource position.
     resources  the argument data (a token stream per argument)
     offsets  4 bytes per instruction (source positions; not touched here)
 
@@ -18,12 +21,14 @@ A command call is opcode 0x2b whose first argument is the command name; its othe
 arguments carry the parameter number in `value` (33 = first, 34 = second ...).
 
 The resources are one shared byte space: most arguments own their bytes back to back,
-but some arguments (jump targets, whole expressions) are just a range that points into
-bytes owned by other arguments, and a few of those end in the middle of a token. So a
-string is never patched by rebuilding the offsets argument by argument. Instead the
-bytes of the string are replaced and every argument range of the script is mapped
-through that replacement (a position after the string moves by the size difference; a
-position inside it stays inside the new string). Nothing else changes.
+but some (whole expressions) are a range that covers bytes owned by other arguments. So a
+string is never patched by rebuilding the offsets argument by argument. Instead the bytes
+of the string are replaced and every argument range of the script is mapped through that
+replacement (a position after the string moves by the size difference; a position inside
+it stays inside the new string). Jump targets are the exception: the instruction numbers
+do not change when a string does, so their size field is copied as it is. (Mapping it as
+if it were a length changed jump targets whenever a string sat inside the "range" and made
+the game loop forever; see test_jump_targets_are_not_ranges.)
 """
 import bisect
 import collections
@@ -194,6 +199,9 @@ class Ystb:
         for v, t, sz, off in self.args:
             if sz == 0 and off == 0:
                 raw_args += struct.pack('<HHII', v, t, 0, 0)
+                continue
+            if v == 0 and t == 0:   # a jump: `sz` is the target instruction, only the offset is a position
+                raw_args += struct.pack('<HHII', v, t, sz, mp(off))
                 continue
             ns, ne = mp(off), mp(off + sz)
             raw_args += struct.pack('<HHII', v, t, ne - ns, ns)

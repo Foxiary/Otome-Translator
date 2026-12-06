@@ -110,7 +110,10 @@ font screen replaces this face the same way.
   patched string must read back as planned.
 - Compiled scripts are patched by replacing the string bytes and re-mapping every argument range of
   that script (`ystb.py` explains why); an unchanged rewrite of all 266 scripts of the game is
-  byte-identical to the original.
+  byte-identical to the original. Jump arguments hold an instruction number where a length would
+  be, so they are copied as they are: re-mapping them once sent a patched game into an endless loop.
+  After writing, every patched script is also compared with the original argument by argument
+  (kinds, jump targets, and the bytes of every argument nobody edited).
 
 ## Not verified
 

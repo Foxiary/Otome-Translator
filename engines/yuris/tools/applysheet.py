@@ -693,6 +693,19 @@ def verify(game, out, wrote, scenario_text, ybn_new, ybn, expect, names_sorted, 
                     if i not in changed and o.string(i) != z.string(i) and not any(j in changed for j in o.shared(i)):
                         fail(e.name, i, 'an untouched string changed')
                         break
+                # every argument keeps its kind; a jump keeps its target; data nobody edited keeps its bytes
+                edits = o._edits()
+                for i, (u, w) in enumerate(zip(o.args, z.args)):
+                    if (u[0], u[1]) != (w[0], w[1]):
+                        fail(e.name, i, 'an argument changed kind')
+                        break
+                    if (u[0], u[1]) == (0, 0):
+                        if u[2] != w[2]:
+                            fail(e.name, i, 'a jump target changed (%d -> %d)' % (u[2], w[2]))
+                            break
+                    elif not any(s < u[3] + u[2] and u[3] < en for s, en, _ in edits) and                             o.res[u[3]:u[3] + u[2]] != z.res[w[3]:w[3] + w[2]]:
+                        fail(e.name, i, 'data nobody edited changed')
+                        break
             elif got != src.read(src.by_name[e.name]):
                 fail(e.name, '', 'an untouched file changed')
     return bad
