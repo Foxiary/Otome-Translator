@@ -37,9 +37,12 @@ class Wrapper:
             for k, v in w[kind].items():
                 self.px[int(k)] = v / 16.0
         self.blank = set(w.get('blank', []))
+        m = w.get('marker')               # the blank character that makes exepatch.py centre a choice (buildfont.py --choice-marker)
+        self.marker = None if m is None else bytes([m >> 8, m & 0xFF]).decode('cp932')
         self.space = space                # the character the game stores a space as (a stand-in or ' ')
         self.grid_px, self.prop_px, self.unknown_px = grid_px, prop_px, unknown_px
         self.breaks = 0                   # breaks inserted so far
+        self.marked = 0                   # choices started with the marker so far
 
     def key(self, ch):
         raw = ch.encode('cp932')
@@ -70,20 +73,25 @@ class Wrapper:
             out.append((ch,) + self.char(ch))
         return out
 
-    def wrap(self, text, indent=0, tail=0):
+    def wrap(self, text, indent=0, tail=0, wide=False):
         """text with a \\r put before the space that ends each line. indent: px the engine leaves at the left
         of every line (a quoted line is indented under the opening bracket); tail: px of what is appended
-        after the text (the closing bracket)."""
+        after the text (the closing bracket). wide: the text is quoted and the widths file names a blank (the
+        marker): every line after the first then starts with that double-byte blank, because the engine indents a
+        line by the width of the first character of the line before it (exepatch.py draws the blank with no width)."""
+        wide = wide and self.marker is not None
         parts = HARD_BREAK.split(text)        # text, break, text, break ...
         out = []
         for i, part in enumerate(parts):
             if i % 2:
                 out.append(part)
             else:
-                out.append(self.segment(part, indent, tail if i == len(parts) - 1 else 0))
+                if wide and i:                # after a break the translator typed
+                    part = self.marker + part.lstrip(self.space + self.marker)
+                out.append(self.segment(part, indent, tail if i == len(parts) - 1 else 0, wide))
         return ''.join(out)
 
-    def segment(self, text, indent, tail):
+    def segment(self, text, indent, tail, wide=False):
         words, spaces, word = [], [], []         # [(spaces before, word items)]
         for it in self.items(text):
             if it[3]:
@@ -109,6 +117,11 @@ class Wrapper:
             elif g + sg + wg <= cap_g and p + sp + wp <= cap_p or not word:
                 out.append(stext + wtext)
                 g, p = g + sg + wg, p + sp + wp
+            elif wide:
+                # a quoted line: the next line starts with the double-byte blank (23 grid px, no width drawn)
+                out.append('\\r' + self.marker + wtext)
+                self.breaks += 1
+                g, p = 23 + wg, wp
             else:
                 # the engine reads a macro name up to the first character that is not a letter or '.', so a
                 # word that starts with a letter needs the space back after the break (it takes no room: exepatch.py)

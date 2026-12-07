@@ -50,7 +50,7 @@ originals (or point `--game` at a copy that has them) before extracting or apply
 | story tabs (`op1`, `will2` ...) | `pac/scenario.ypf` | dialogue, thoughts, narration, choices, name-entry window texts. Speaker names stay as the Japanese key in the script. |
 | Names | `pac/ysbin.ypf` | the name shown in the message window. The three heroine names are typed by the player in game; their rows are ignored. `speaker_vi` in a story tab is only a fallback when `name_vi` is empty. |
 | Glossary | `pac/ysbin.ypf` | titles and texts. `\N` (line break) is stored the way the game stores it. A translated title also rewrites every `\TIPS.SET(...)` that points at it. |
-| System | `pac/ysbin.ypf` | ending and scene titles, confirm dialogs (messages and their title bar), weekdays, quit dialog |
+| System | `pac/ysbin.ypf` | ending and scene titles, confirm dialogs (messages and their title bar), weekdays, quit dialog, the BackLog's label of a choice |
 | bonus tabs, `manual` | text files | UTF-8 (the readme stays Shift-JIS when everything fits). No encoding limit here. |
 
 A translated name-entry default (the "カレン" default of `\INPUT.G`) also rewrites the
@@ -148,6 +148,18 @@ it and gives it one `confirm_caption` row in the System tab, and `applysheet.py`
 Not translated, and not in the sheet: the developer-only "デバッグ機能" dialogs, and the engine's window
 menu (the "restore the original size" question and the version box in `yst00038.ybn`).
 
+**The BackLog's line for a choice** (`＜選択肢：` + the text the player picked + `＞`, drawn with the game
+font) is built by an expression in `yst00032.ybn`, so its two pieces are not arguments of their own and
+`Ystb.strings()` never lists them: `Ystb.literals()` scans the resources for every string token, also
+inside an expression, and `set_literal()` replaces one (the argument ranges are mapped as for any other
+string). `extractsheet.py` gives each text a `backlog_label` row in the System tab (key = the script's file
+name, `jp_text` = the exact string): the opening label, the closing mark and the label of "nothing chosen
+yet"; `applysheet.py` replaces every copy of it in that script. The text goes between the two with nothing
+else, and a spreadsheet cell keeps no spaces at its ends, so the tool adds one after the opening label and
+one before the closing mark: write `<Lựa chọn:` and `>` in the sheet. The choice text itself is composed
+at run time and the engine wraps it at the right edge of the window letter by letter, so a long choice can
+break inside a word in the BackLog (not fixed).
+
 ## Letter spacing and line breaks (the game exe is patched)
 
 With the fixed-cell font above every letter sits in a half cell, so `l` and `i` float apart and `m`
@@ -157,7 +169,7 @@ width; this is the same thing for YU-RIS, in three parts. Use the same font name
 it **must start with `VN`** (the exe patch only touches text drawn in such a face):
 
 ```powershell
-python buildfont.py --map map.json --game patch --name "VN Mincho P" --latin Newsreader_14pt-Regular.ttf --japanese SourceHanSerifCN-Regular.otf --proportional --scale 1.05 --out patch/ゲームデータ/VNMinchoP.ttf
+python buildfont.py --map map.json --game patch --name "VN Mincho P" --latin Newsreader_14pt-Regular.ttf --japanese SourceHanSerifCN-Regular.otf --proportional --scale 1.05 --bracket-quotes --latin-ellipsis --choice-marker 侖 --out patch/ゲームデータ/VNMinchoP.ttf
 python applysheet.py --sheet S.xlsx --game G --out patch --map map.json --font "VN Mincho P" --wrap widths.json --apply
 python exepatch.py --exe G/ゲームデータ/MonochromeWizard.exe --widths widths.json --out patch/ゲームデータ/MonochromeWizard.exe --font-file VNMinchoP.ttf
 ```
@@ -184,7 +196,8 @@ new font.)
   with every letter until the outlines covered the letters before. A step that is far from the
   previous character's grid width (a gap, a new line) starts the line again without drift. Menus and labels that are
   drawn as whole strings are advanced by the real widths. A blank at the start of a line has no width.
-  With `--font-file` the call that lists the installed fonts first loads that file as a private font
+  A string that starts with the marker (below) is drawn centred on x = 512 by its real width
+  (`--choice-center PX` changes the 512). With `--font-file` the call that lists the installed fonts first loads that file as a private font
   (`AddFontResourceExA`, `FR_PRIVATE`: for the game process only), so the player installs nothing; the
   file goes next to the exe. The hooks are found by their exact bytes (the build of `MonochromeWizard.exe`
   with the 2,117,632-byte size): another build is refused, not guessed at. The original is never
@@ -193,13 +206,60 @@ new font.)
   each line, so a line breaks between words. A line must fit two limits: what the engine counts (781
   grid px from the left edge, 11 per single-byte character, or it breaks by itself in a word) and what
   is drawn (759 px with the real widths, so the text stays in the window frame); a quoted line starts
-  its continuation lines under the opening bracket. The `\r` macro name reads letters and `.`, so a
-  space stand-in is put after `\r` when the next word starts with one (the patch gives it no width).
+  its continuation lines under the opening bracket (with the marker, see below). The `\r` macro name reads
+  letters and `.`, so a space stand-in is put after `\r` when the next word starts with one (the patch gives
+  it no width); narration does that, quoted text uses the marker instead.
   Names filled in by the game (`\TXSG(101)`) are counted as 88 px. `--wrap-grid-px` / `--wrap-prop-px`
   change the limits. A break the translator typed (`\r`) is kept.
 
 Without `exepatch.py` the font still works with a fixed cell (build it without `--proportional`,
 install it in Windows), only with the spacing described at the start of this section.
+
+### Dialogue quotes: `buildfont.py --bracket-quotes`
+
+A dialogue line in the story script is `Name「words」`. The engine needs that `「`: it is how it finds the
+speaker and where the line starts, and it indents the continuation lines by one cell under it. So the
+script keeps its brackets and the *font* draws them differently: with `--bracket-quotes` U+300C `「` is
+the Latin font's straight quote `"` flush right in its full cell, and U+300D `」` the same quote flush
+left, each with the quote's own side bearing. The text therefore stays where it was, the opening quote
+hangs to the left of the first letter and the next lines line up under it. Nothing but those two glyphs
+changes (`widths.json` is the same, so the exe and the scripts need no rebuild; the thought brackets
+`（ ）` are untouched). The whole game draws them this way, backlog included, wherever the text uses `「 」`.
+
+### The ellipsis: `buildfont.py --latin-ellipsis`
+
+`…` is stored as Shift-JIS `0x8163`, a full-width character, so by default it is drawn by the Japanese
+font: three dots at mid-height filling a whole cell (`má···`). With `--latin-ellipsis` the Latin font
+draws it: the dots on the baseline with the font's own spacing. With `--proportional` it also gets a width
+in `widths.json` (about 16 px instead of a cell), so unlike the quotes this changes the widths: run
+`applysheet.py --wrap` and `exepatch.py` again with the new `widths.json` (the line breaks depend on it;
+the exe's table holds up to 255 widths, 208 are used). The other Japanese punctuation the translation
+still uses (`“ ” ‘ ’ ― ・ 。 ～`) is drawn by the Japanese font as before.
+
+### The marker: `buildfont.py --choice-marker KANJI`
+
+One unused kanji (it must not occur in the game's text or the map; `buildfont.py` refuses one that does)
+is made a blank glyph about a sixteenth of a pixel wide, with a `blank` entry in `widths.json` and its
+code under `"marker"`. `applysheet.py --wrap` puts it to two uses, both because of how the engine lays
+text out:
+
+- **Choice buttons.** The script centres a button's text by its grid width (bytes x cell / 2). With
+  Vietnamese stand-ins that is wider than the button, so the x it asks for comes out negative and the
+  engine clamps it to 0, and the whole string (`“…”`, drawn as one string, not character by character)
+  starts at the left edge. Every choice therefore gets the marker as its first character; hook 1 of
+  `exepatch.py` sees a string that starts with it and has more characters, adds up their real widths and
+  draws the string centred on x = 512 (the buttons are 1024 px wide, at the left edge of the screen),
+  whatever x was asked for.
+- **Continuation lines of quoted text** (`「…」`, `（…）`). The engine starts line n of a bracketed line at
+  the left edge plus the grid width of the *first character of line n-1* (narration has no indent). A
+  one-byte space stand-in (11 px) at the start of a line therefore made the next line start 12 px further
+  left than the others (the third line of a long reply stuck out to the left of the second). A quoted
+  line now continues with the marker, a double-byte character (23 px, like `「`) that is drawn with no width
+  like any blank at the start of a line, so every continuation line starts under the first letter after
+  the quote. A break the translator typed (`\r`, `\R`, `\n`) gets the marker too; spaces after it are dropped.
+
+Without `--choice-marker` in the widths file the tools behave as before (choices left as they are,
+continuation lines start with the space stand-in).
 
 ## Safety
 
@@ -229,7 +289,12 @@ install it in Windows), only with the spacing described at the start of this sec
   letter is clipped, words are not cut and lines stay in the window; the title screen draws as before.
   The backlog is drawn clean too (a first build assumed the engine's step from the font cell and
   garbled it, which a player found; `HookEmulationTests` now runs the hook on both steps).
-  Not looked at with the patch: choices, the name-entry window, the glossary and other
+  The marker (choices centred on the middle of the screen, continuation lines of a quoted line under the first
+  letter) was looked at in the same kind of scratch copy: a save made at a choice was loaded, the two buttons
+  came out centred, and the three-line reply that had stuck out to the left lined up in the story window and in
+  the BackLog. `scripts/test_yuris.py` runs the real hook code for both (`CenterHookTests`). The widest choice
+  is about 678 px, which is close to the ornaments at the ends of a button.
+  Not looked at with the patch: the name-entry window, the glossary and other
   screens that draw whole strings, a long play-through, and whether old saves load. Names filled in by
   the game are only estimated for the wrap (88 px).
 - Without `--wrap` line breaking is the engine's: it breaks on a fixed cell count with no knowledge of

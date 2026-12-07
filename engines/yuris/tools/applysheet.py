@@ -28,6 +28,7 @@ import csv
 import json
 import os
 import re
+import struct
 import sys
 import unicodedata
 
@@ -38,7 +39,7 @@ import linewrap
 import ypf
 import ysheet
 import ystb
-from ysheet import clean, inner, split_call
+from ysheet import BACKLOG_CLOSE, BACKLOG_LABELS, clean, inner, split_call
 
 FIXES = str.maketrans({'\u2013': '-', '\u2014': '\u2015', '\u00a0': ' ', '\u200b': None})
 BAD_TITLE = re.compile(r'[",()\[\]]')
@@ -221,6 +222,7 @@ class Ybn:
         self.calls = {n: y.calls() for n, y in self.Y.items()}
         self.strs = {n: y.strings() for n, y in self.Y.items()}
         self.expect = {}
+        self.lit_expect = {}     # (script, resource offset) -> text, for strings inside expressions
 
     def string(self, script, ai):
         return self.Y[script].string(ai)
@@ -241,6 +243,30 @@ class Ybn:
                     y.new[ai] = old
                 return 'shares its bytes with another string that was given a different text'
         self.expect[(script, ai)] = text
+        return ''
+
+    def literal_places(self, text, script=None):
+        """[(script, resource offset, argument index or None)] of every string token equal to `text`;
+        the argument is set when the token is a whole argument (then set() is used), None when it sits
+        inside an expression."""
+        out = []
+        for name, y in self.Y.items():
+            if script is not None and name.replace('\\', '/').split('/')[-1] != script:
+                continue
+            whole = {(a[3], a[2]): i for i, a in enumerate(y.args) if a[1] == 3}
+            for off, t in y.literals():
+                if t == text:
+                    n = struct.unpack_from('<H', y.res, off + 1)[0]
+                    out.append((name, off, whole.get((off, 3 + n))))
+        return out
+
+    def set_literal(self, script, offset, text):
+        """Replace a string token inside a script; returns an error message or ''."""
+        try:
+            self.Y[script].set_literal(offset, text)
+        except (ystb.YstbError, UnicodeEncodeError) as ex:
+            return str(ex)
+        self.lit_expect[(script, offset)] = text
         return ''
 
     def runs(self, texts, max_gap):
@@ -270,7 +296,7 @@ class Ybn:
         return out
 
     def changed(self):
-        return {n: y.to_bytes() for n, y in self.Y.items() if y.new}
+        return {n: y.to_bytes() for n, y in self.Y.items() if y.new or y.lit}
 
 
 def apply_names(ybn, tabs, enc, rep, nl, speaker_vi):
@@ -429,7 +455,30 @@ def apply_system(ybn, tabs, enc, rep, nl):
         if it['cat'] == 'ending_title' and it['vi']:
             ending_vi[it['key']] = it['vi']
     for it in items:
-        if not it['vi'] or it['cat'] in ('confirm_message', 'confirm_caption', 'weekday', 'exit_dialog'):
+        if it['cat'] == 'backlog_label' and it['vi']:
+            # the label the backlog puts round a choice (`＜選択肢：` + text + `＞`): the key is the compiled script
+            # (file name), the text is a string token of it, alone or inside an expression; every copy is replaced
+            # the chosen text follows the opening label and precedes the closing mark with nothing between them, and a
+            # spreadsheet cell does not keep leading / trailing spaces: put one back on that side
+            vi = it['vi'] + ' ' if it['jp'] == BACKLOG_LABELS[0] else ' ' + it['vi'] if it['jp'] == BACKLOG_CLOSE else it['vi']
+            text, bad = enc.convert(vi, plain=False)
+            places = ybn.literal_places(it['jp'], it['key'])
+            if bad:
+                rep.add('problem', 'System', it['rown'], it['cat'], 'characters Shift-JIS cannot hold: ' + ' '.join(bad))
+            elif not places:
+                rep.add('stale', 'System', it['rown'], it['cat'], 'no string "%s" in %s' % (it['jp'], it['key']))
+            else:
+                err = ''
+                for sc, off, ai in places:
+                    err = ybn.set(sc, ai, text) if ai is not None else ybn.set_literal(sc, off, text)
+                    if err:
+                        break
+                if err:
+                    rep.add('problem', 'System', it['rown'], it['cat'], err)
+                else:
+                    rep.add('applied', 'System', it['rown'], it['cat'], '%d place(s)' % len(places) if len(places) > 1 else '')
+    for it in items:
+        if not it['vi'] or it['cat'] in ('confirm_message', 'confirm_caption', 'weekday', 'exit_dialog', 'backlog_label'):
             continue
         f = {'ending_title': 'endmode', 'scene_title': 'rpmode'}.get(it['cat'])
         if f is None:
@@ -540,11 +589,20 @@ def apply_story(game, tabs, enc, rep, nl, tips_renames, wrapper=None):
             if bad:
                 rep.add('problem', tab, ln, cat, 'characters Shift-JIS cannot hold: ' + ' '.join(bad))
                 continue
+            if wrapper and wrapper.marker and u.category == 'choice':
+                new = wrapper.marker + new         # the blank that makes the exe centre the button text by its real width
+                wrapper.marked += 1
+            wide = bool(wrapper and wrapper.marker and u.bracket and u.category in ('dialogue', 'thought'))
             if u.category in LEXED:
-                # the engine reads \r (a macro) up to the first character that is not a letter or '.', so a
-                # letter right after it would be taken as part of its name: put the stand-in space between
                 sp = enc.map.get(' ', ' ')
-                new = re.sub(r'(\\[rRnN])(?=[A-Za-z.])', lambda m: m.group(1) + sp, new)
+                if wide:
+                    # a quoted line: every line after a break starts with the double-byte blank (the engine indents a
+                    # line by the width of the first character of the line before it); it also ends the macro name
+                    new = re.sub(r'(\\[rRnN])(?:' + re.escape(sp) + r')*', lambda m: m.group(1) + wrapper.marker, new)
+                else:
+                    # the engine reads \r (a macro) up to the first character that is not a letter or '.', so a
+                    # letter right after it would be taken as part of its name: put the stand-in space between
+                    new = re.sub(r'(\\[rRnN])(?=[A-Za-z.])', lambda m: m.group(1) + sp, new)
             line = lines[ln - 1].rstrip('\r')
             a, b = u.span
             quoted = u.category in ('choice',) or u.category.startswith('input')
@@ -571,7 +629,7 @@ def apply_story(game, tabs, enc, rep, nl, tips_renames, wrapper=None):
             if wrapper and u.category in ('dialogue', 'thought', 'narration'):
                 # a quoted line is indented under its opening bracket, and the closing bracket is added after the text
                 ind = len(u.bracket.encode('cp932')) * 11 if u.bracket else 0
-                new = wrapper.wrap(new, ind, ind)
+                new = wrapper.wrap(new, ind, ind, wide)
             edits[path][ln].append((a, b, new))
             expect.append((path, ln, cat, new, k))
             if u.category == 'input_default':
@@ -780,6 +838,12 @@ def verify(game, out, wrote, scenario_text, ybn_new, ybn, expect, names_sorted, 
                         fail(e.name, ai, 'written string differs from the plan')
                 if len(z.args) != len(o.args) or z.insts != o.insts:
                     fail(e.name, '', 'script structure changed')
+                if any(sc == e.name for sc, _ in ybn.lit_expect):
+                    # strings inside expressions: every string token must read back as planned, in the same order
+                    wanted = {off: t for (sc, off), t in ybn.lit_expect.items() if sc == e.name}
+                    wanted.update({o.args[ai][3]: t for (sc, ai), t in ybn.expect.items() if sc == e.name})
+                    if [t for _, t in z.literals()] != [wanted.get(off, t) for off, t in o.literals()]:
+                        fail(e.name, '', 'a string inside an expression does not read back as planned')
                 if e.name in lexed and not lexfix.is_patched(z):
                     fail(e.name, '', 'the lexer change did not read back')
                 for i in range(len(o.args)):
@@ -892,6 +956,8 @@ def main(argv=None):
         c['applied'], c['warning'], c['stale'], c['problem'], c['ignored']))
     if wrapper:
         print('line breaks inserted between words: %d' % wrapper.breaks)
+        if wrapper.marker:
+            print('choices started with the centring marker: %d' % wrapper.marked)
     print('would change: %d story script(s), %d compiled script(s), %d text file(s)' % (len(scenario_text), len(ybn_new), len(texts)))
     if refs:
         print('references rewritten: ' + ', '.join('%s x%d' % kv for kv in sorted(refs.items())))

@@ -14,6 +14,16 @@ line. The step is read from the x values the engine asks for, not worked out fro
 the backlog lays its text out 13% tighter than the font cell says. Text longer than one
 character per call (menus, labels) is advanced by the real widths directly.
 
+A choice button's text is one such string. The script centres it by its grid width (bytes * cell / 2), which for a
+Vietnamese choice is wider than the button, so the engine is asked for x = 0 and the text sits at the left edge. When
+widths.json names a marker character (buildfont.py --choice-marker; applysheet.py puts it first in every choice) and a
+string of several characters starts with it, hook 1 ignores that x and puts the string so that its real width is centred
+on the middle of the button (--choice-center, 512: the buttons are as wide as the 1024 px window). The marker itself
+is a blank glyph about a sixteenth of a pixel wide.
+The same blank, drawn alone as the first character of a line, is what applysheet.py puts at the start of the
+continuation lines of a quoted line: the engine indents each of them by the width of the first character of the line
+before, so they must all start with one double-byte (full cell) blank. It has no width.
+
 It only touches text drawn in a font whose face name begins with "VN" (the stand-in font from
 buildfont.py), so every other font in the game behaves as before.
 
@@ -46,6 +56,7 @@ CELL_Y = 0x5B8648       # slot -> cell height
 LEAD = 0x59B4C0         # byte -> 1 when it starts a double-byte character
 
 REF = 23                # widths.json is measured at this cell height
+CENTER = 512            # the middle of a choice button, in pixels (the buttons are the width of the 1024 px window)
 SECTION = b'.vnfix'
 SEC_FLAGS = 0xE0000060  # code + initialised data, readable, writable, executable
 
@@ -254,11 +265,13 @@ def at(va):
 
 
 # ---------------------------------------------------------------- the code that goes into the new section
-def build_code(base, imports, with_font):
-    """Machine code for the hooks. `base` is the virtual address of the section."""
+def build_code(base, imports, with_font, marker=None, center=CENTER):
+    """Machine code for the hooks. `base` is the virtual address of the section. marker: the Shift-JIS code of the
+    character that makes hook 1 centre a whole string (see below), or None."""
     a = Asm(base)
     T1, KT, ST, SC = base + TAB1, base + KTAB, base + STATE, base + SCR
     GW, WP, RR, KNOWN, LOADED, BLANK, FRESH = SC + 0, SC + 4, SC + 8, SC + 12, SC + 16, SC + 20, SC + 24
+    RSUM = SC + 28
 
     # ---- fontvn: eax = 1 when the font being drawn with is called "VN..."
     a.label('fontvn')
@@ -327,6 +340,26 @@ def build_code(base, imports, with_font):
     a.label('w_done')
     a.ret()
 
+    # ---- center: esi = a whole string that starts with the marker. The script centres it by its grid width, which is
+    # wider than a Vietnamese choice (the x it asks for is 0), so the x asked for is replaced: the string is drawn with
+    # its real widths, centred on `center` ([esp+32]: the return address of this call is on the stack).
+    if marker is not None:
+        a.label('center')
+        a.mov(M(disp=RSUM), 0)
+        a.push(ESI)
+        a.label('c_loop')
+        a.movzx_b(EAX, M(ESI)); a.test(EAX, EAX); a.jcc(JE, 'c_done')
+        a.call('widths')
+        a.mov(EAX, at(WP)); a.add(M(disp=RSUM), EAX)    # a character without a width counts as its grid step
+        a.add(ESI, EDI)
+        a.jmp('c_loop')
+        a.label('c_done')
+        a.pop(ESI)
+        a.mov(EAX, center * 32 + 16); a.sub(EAX, at(RSUM))
+        a.sar(EAX, 5)                                   # middle - real width / 2, 1/16 px -> px, rounded
+        a.mov(M(ESP, disp=28 + 4), EAX)
+        a.ret()
+
     # ---- hook 1: start of a string.  eax = x the script asked for.
     a.label('hook1')
     a.pushfd(); a.pushad()                    # [esp+28] = eax, original frame at esp+36
@@ -334,6 +367,12 @@ def build_code(base, imports, with_font):
     a.test(ESI, ESI); a.jcc(JE, 'h1_out')
     a.call('fontvn'); a.test(EAX, EAX); a.jcc(JE, 'h1_out')
     a.movzx_b(EAX, M(ESI)); a.test(EAX, EAX); a.jcc(JE, 'h1_out')
+    if marker is not None:                    # a string that starts with the marker and has more after it: centre it
+        a.cmp_byte(M(ESI), marker >> 8); a.jcc(JNE, 'h1_nm')
+        a.cmp_byte(M(ESI, disp=1), marker & 0xFF); a.jcc(JNE, 'h1_nm')
+        a.cmp_byte(M(ESI, disp=2), 0); a.jcc(JE, 'h1_nm')     # the marker alone (the backlog draws one character a call)
+        a.call('center'); a.jmp('h1_out')
+        a.label('h1_nm')
     a.call('widths')
     a.cmp_byte(M(ESI, EDI, 1), 0); a.jcc(JNE, 'h1_out')   # more than one character: hook 2 spaces those
     a.mov(EBX, M(ESP, disp=28))               # x asked for
@@ -554,7 +593,21 @@ def load_widths(path):
     return single, double
 
 
-def patch(exe_bytes, single, double, font_file=None):
+def load_marker(path):
+    """The Shift-JIS code of the centring marker widths.json names (buildfont.py --choice-marker), or None."""
+    with open(path, encoding='utf-8') as f:
+        m = json.load(f).get('marker')
+    if m is None:
+        return None
+    m = int(m)
+    if not 0x8140 <= m <= 0xFFFC:
+        raise PatchError('the marker in widths.json is not a double-byte Shift-JIS code')
+    return m
+
+
+def patch(exe_bytes, single, double, font_file=None, marker=None, center=CENTER):
+    if marker is not None and marker not in double:
+        raise PatchError('the marker %04X has no width in widths.json' % marker)
     pe = Pe(exe_bytes)
     if pe.read(HOOK1, 8) != HOOK1_BYTES or pe.read(HOOK2, 9) != HOOK2_BYTES:
         raise PatchError('the exe is not the build this patch was made for (hook sites differ), or it is already patched')
@@ -572,7 +625,7 @@ def patch(exe_bytes, single, double, font_file=None):
             raise PatchError('expected the call to EnumFontFamiliesExA once or twice, found %d' % len(enum_sites))
     # the section is built for the address it will get
     va = pe.base + (pe.image_size + pe.sec_align - 1) // pe.sec_align * pe.sec_align
-    code, labels = build_code(va, imp, bool(font_file))
+    code, labels = build_code(va, imp, bool(font_file), marker, center)
     sec = bytearray(SEC_SIZE)
     sec[:len(code)] = code
     for b, w in single.items():
@@ -609,22 +662,25 @@ def main(argv=None):
     ap.add_argument('--widths', required=True, help='widths.json from buildfont.py')
     ap.add_argument('--out', required=True, help='where to write the patched .exe')
     ap.add_argument('--font-file', metavar='NAME', help='font file beside the game exe to load as a private font (e.g. VNMincho.ttf)')
+    ap.add_argument('--choice-center', type=int, default=CENTER, metavar='PX', help='x of the middle of a choice button (default %d)' % CENTER)
     ap.add_argument('--listing', action='store_true', help='print a disassembly of the added code (needs capstone)')
     a = ap.parse_args(argv)
     if os.path.realpath(a.exe) == os.path.realpath(a.out):
         raise SystemExit('--out must not be the original exe')
     try:
         single, double = load_widths(a.widths)
+        marker = load_marker(a.widths)
         with open(a.exe, 'rb') as f:
             data = f.read()
-        new, code, labels = patch(data, single, double, a.font_file)
+        new, code, labels = patch(data, single, double, a.font_file, marker, a.choice_center)
     except PatchError as e:
         raise SystemExit('exepatch: %s' % e)
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     with open(a.out, 'wb') as f:
         f.write(new)
-    print('patched exe written: %s (%d -> %d bytes); %d single-byte, %d double-byte widths%s' % (
-        a.out, len(data), len(new), len(single), len(double), '; private font ' + a.font_file if a.font_file else ''))
+    print('patched exe written: %s (%d -> %d bytes); %d single-byte, %d double-byte widths%s%s' % (
+        a.out, len(data), len(new), len(single), len(double), '; private font ' + a.font_file if a.font_file else '',
+        '; choices centred on x=%d (marker %04X)' % (a.choice_center, marker) if marker is not None else ''))
     if a.listing:
         import capstone
         md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32)

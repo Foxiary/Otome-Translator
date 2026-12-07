@@ -91,6 +91,7 @@ class Ystb:
         if bad * 20 > len(self.args):
             raise YstbError('argument ranges are outside the resources (wrong key?)')
         self.new = {}  # argument index -> replacement token bytes
+        self.lit = {}  # (start, end) of a string token inside the resources -> replacement token bytes
 
     # ------------------------------------------------------------ reading
     def token(self, ai):
@@ -120,6 +121,24 @@ class Ystb:
             s = self.string(i)
             if s is not None:
                 out.append((i, s))
+        return out
+
+    def literals(self):
+        """[(offset in the resources, text)] of every string token, also those inside an expression
+        (`"<" + variable + ">"`), which strings() does not see: an argument that is a whole expression is
+        not a string. The offset is where the token starts (its 'M')."""
+        out, res, i = [], self.res, 0
+        while i < len(res) - 5:
+            if res[i] == 0x4D and res[i + 3] == 0x22:
+                n = struct.unpack_from('<H', res, i + 1)[0]
+                if n >= 2 and i + 3 + n <= len(res) and res[i + 2 + n] == 0x22:
+                    try:
+                        out.append((i, res[i + 4:i + 2 + n].decode('cp932')))
+                        i += 3 + n
+                        continue
+                    except UnicodeDecodeError:
+                        pass
+            i += 1
         return out
 
     def calls(self):
@@ -160,6 +179,19 @@ class Ystb:
             raise YstbError('string too long')
         self.new[ai] = b'M' + struct.pack('<H', n) + b'"' + body + b'"'
 
+    def set_literal(self, offset, text):
+        """Replace the string token that starts at `offset` of the resources (see literals()), wherever it
+        sits: alone in an argument or inside an expression. Every argument range is mapped as for set_string."""
+        body = text if isinstance(text, bytes) else text.encode('cp932')
+        if b'"' in body:
+            raise YstbError('a compiled string cannot contain a double quote')
+        if not any(o == offset for o, _ in self.literals()):
+            raise YstbError('no string token at resource offset %d' % offset)
+        n = struct.unpack_from('<H', self.res, offset + 1)[0]
+        if len(body) + 2 > 0xFFFF:
+            raise YstbError('string too long')
+        self.lit[(offset, offset + 3 + n)] = b'M' + struct.pack('<H', len(body) + 2) + b'"' + body + b'"'
+
     def _edits(self):
         """Sorted [(old start, old end, new bytes)], one per replaced range."""
         by_range = {}
@@ -168,6 +200,9 @@ class Ystb:
             key = (a[3], a[3] + a[2])
             if by_range.setdefault(key, tok) != tok:
                 raise YstbError('two arguments share bytes but got different strings')
+        for key, tok in self.lit.items():
+            if by_range.setdefault(key, tok) != tok:
+                raise YstbError('a string was given two different texts')
         edits = sorted((s, e, t) for (s, e), t in by_range.items())
         for x, y in zip(edits, edits[1:]):
             if y[0] < x[1]:

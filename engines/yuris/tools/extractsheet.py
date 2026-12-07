@@ -23,7 +23,7 @@ from openpyxl.utils import get_column_letter
 
 import ystb
 import ysheet
-from ysheet import STORY_COLS, clean
+from ysheet import BACKLOG_CLOSE, BACKLOG_LABELS, STORY_COLS, clean
 
 CONFIRM_CAPTION = '確認'   # the title bar the engine's confirmation dialogs share (compiled scripts only)
 
@@ -151,9 +151,24 @@ def collect(game):
     arc = game.archive('ysbin')
     raw = {e.name: arc.read(e) for e in arc.entries}
     key = ystb.find_key(raw.values())
-    if any(ystb.Ystb(d, key).dialog_strings(CONFIRM_CAPTION) for d in raw.values() if d[:4] == b'YSTB'):
+    scripts = {n: ystb.Ystb(d, key) for n, d in sorted(raw.items()) if d[:4] == b'YSTB'}
+    if any(y.dialog_strings(CONFIRM_CAPTION) for y in scripts.values()):
         sysrow('confirm_caption', 'confirmation dialogs', '', 'CAPTION', CONFIRM_CAPTION,
                'title bar of every confirmation dialog (drawn by Windows: write it in English)')
+    # the label the backlog puts round a choice: `＜選択肢：` + the chosen text + `＞`. It is built in a compiled
+    # script by an expression, so it is no argument of its own; the closing mark is the literal right after the label
+    seen = set()
+    for n, y in scripts.items():
+        lits = y.literals()
+        for i, (_, t) in enumerate(lits):
+            for jp in ([t] if t in BACKLOG_LABELS else []) + ([lits[i + 1][1]] if t == BACKLOG_LABELS[0] and i + 1 < len(lits)
+                                                              and lits[i + 1][1].strip() == BACKLOG_CLOSE else []):
+                short = n.replace('\\', '/').split('/')[-1]
+                if (short, jp.strip()) not in seen:
+                    seen.add((short, jp.strip()))
+                    sysrow('backlog_label', 'backlog entry of a choice', '', short, jp.strip(),
+                           'drawn by the game font; the backlog shows opening label + the chosen text + closing mark. '
+                           'Every copy of this text in the script is replaced')
 
     return {'names': names, 'speaker_count': speaker_count, 'story': story_tabs, 'bonus': bonus_tabs,
             'gloss': gloss, 'tips_refs': tips_refs, 'system': system, 'stats': stats}

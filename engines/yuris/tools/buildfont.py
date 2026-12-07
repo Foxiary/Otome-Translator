@@ -20,6 +20,9 @@ widths.json lists the width of each one; exepatch.py then makes the game space t
     python buildfont.py --map char_map.json --game patch_folder --name "VN Mincho" \\
         --latin Newsreader_24pt-Regular.ttf --japanese SourceHanSerifCN-Regular.otf --out VNMincho.ttf
         [--proportional]    also writes VNMincho.widths.json for exepatch.py
+        [--bracket-quotes]  draw the dialogue brackets 「 」 as the double quote "
+        [--latin-ellipsis]  draw the ellipsis … like the Latin font (with --proportional it gets a width
+                            in widths.json, so apply again with --wrap and build exepatch.py with it)
 
 Both source fonts must allow modification (SIL OFL, Apache ...). Their copyright and license
 notices are copied into the new font; keep the license files next to it if you share it.
@@ -47,6 +50,8 @@ FULL_INK = 960
 # small punctuation sits close to the letter before it instead of floating mid-cell
 LEFT_BIAS = {c: 0.25 for c in ".,:;!'’)]}"}
 RIGHT_BIAS = {c: 0.75 for c in "([{"}
+QUOTE_BRACKETS = {0x300C: True, 0x300D: False}      # 「 draws an opening quote, 」 a closing one (--bracket-quotes)
+ELLIPSIS = 0x2026                                   # … (Shift-JIS 0x8163): --latin-ellipsis draws it like the Latin font does
 KANA_ETC = (list(range(0x3000, 0x3040)) + list(range(0x3041, 0x3100)) + list(range(0xFF01, 0xFF5F)) +
             [0xFFE0, 0xFFE1, 0xFFE5])
 
@@ -122,6 +127,29 @@ def fit(src, cp, cell, max_ink, scale, bias=0.5, keep_design=False, clamp=True, 
     else:
         dx = (cell - ink) * bias - x0 * (sx / scale)
     return src.draw(cp, sx, sy, dx, dy), cell, note
+
+
+def flush_in_cell(latin, cp, scale, right, why):
+    """-> (glyph, advance, note): the Latin font's glyph of cp in a full-width cell, flush to the right
+    or the left edge with its own side bearing (`why` names the option that needs it, for the error)."""
+    b = latin.bounds(cp) if latin.has(cp) else None
+    if b is None:
+        raise SystemExit('the Latin font has no glyph for %s (needed by %s)' % (chr(cp), why))
+    x0, x1 = b[0] * scale, b[2] * scale
+    side = max(0.0, min(x0, latin.advance(cp) * scale - x1))
+    free = FULL - (x1 - x0)                  # room in the cell around the ink
+    bias = (free - side) / free if right else side / free
+    g, _, note = fit(latin, cp, FULL, FULL_INK, scale, max(0.0, min(1.0, bias)))
+    return g, FULL, note
+
+
+def quote_bracket(latin, scale, opening):
+    """The straight double quote in a full-width cell, for the corner brackets 「 」 of a dialogue line.
+    The engine needs 「 in the script (it is how it finds the speaker's name and where the line starts),
+    so the character stays and only its drawing changes. The opening quote sits flush right in its cell
+    and the closing one flush left, so the text keeps its place and the continuation lines (the engine
+    indents them by one cell) hang under the first letter."""
+    return flush_in_cell(latin, 0x22, scale, opening, '--bracket-quotes')
 
 
 def notdef():
@@ -208,13 +236,46 @@ def build(a):
         put(ord(sub), g, adv, note)
         if prop:
             width_of(sub, adv, blank=letter == ' ')
-    # everything else the game shows comes from the Japanese font
     in_game = {ord(c) for c in text_of_game(a.game)} if a.game else set()
+    if a.choice_marker:
+        # a blank character about a sixteenth of a pixel wide that applysheet.py puts first in every choice; exepatch.py
+        # centres a string that starts with it (see there). Named in the widths file.
+        mk = a.choice_marker
+        if not prop:
+            raise SystemExit('--choice-marker needs --proportional (it is a width entry)')
+        if len(mk) != 1 or not '一' <= mk <= '鿿':
+            raise SystemExit('--choice-marker must be one kanji')
+        try:
+            raw = mk.encode('cp932')
+        except UnicodeEncodeError:
+            raise SystemExit('--choice-marker %s is not a Shift-JIS character' % mk)
+        if len(raw) != 2 or ord(mk) in cmap or mk in stand or mk in stand.values() or ord(mk) in in_game:
+            raise SystemExit('--choice-marker %s is a stand-in, a letter of the map or a character the game shows: '
+                             'pick an unused kanji' % mk)
+        put(ord(mk), TTGlyphPen(None).glyph(), 1)
+        width_of(mk, 0, blank=True)
+        widths['marker'] = raw[0] << 8 | raw[1]
+    # everything else the game shows comes from the Japanese font
     stand_cps = {ord(s) for s in stand.values()}
     missing = []
-    for cp in sorted(set(KANA_ETC) | in_game):
+    for cp in sorted(set(KANA_ETC) | in_game | ({ELLIPSIS} if a.latin_ellipsis else set())):
         if cp in cmap or cp in stand_cps or cp < 0x80 or 0xFF61 <= cp <= 0xFF9F:
             continue                               # ASCII is done; half-width katakana are the stand-ins
+        if a.bracket_quotes and cp in QUOTE_BRACKETS:
+            g, adv, note = quote_bracket(latin, a.scale, QUOTE_BRACKETS[cp])
+            put(cp, g, FULL, note)        # no width_of: the engine keeps its own full-cell step for 「 」
+            continue
+        if a.latin_ellipsis and cp == ELLIPSIS:
+            if not latin.has(cp):
+                raise SystemExit('the Latin font has no glyph for the ellipsis (needed by --latin-ellipsis)')
+            if prop:                      # its own shape and width, on the baseline, like a letter
+                g, adv, note = fit(latin, cp, FULL, FULL_INK, a.scale, natural=True, tracking=a.tracking)
+                put(cp, g, adv, note)
+                width_of(chr(cp), adv)
+            else:                         # a full cell, the dots flush left so they follow the word
+                g, adv, note = flush_in_cell(latin, cp, a.scale, False, '--latin-ellipsis')
+                put(cp, g, FULL, note)
+            continue
         if not jp.has(cp):
             if cp in in_game:
                 missing.append(chr(cp))
@@ -276,6 +337,13 @@ def main(argv=None):
                     help='keep each Latin letter at its natural width and write <out>.widths.json for exepatch.py')
     ap.add_argument('--tracking', type=int, default=0, help='with --proportional: units (of 1000 per em) added after every letter')
     ap.add_argument('--widths', help='with --proportional: where to write the widths (default: <out without .ttf>.widths.json)')
+    ap.add_argument('--bracket-quotes', action='store_true',
+                    help='draw the dialogue brackets 「 」 as the double quote " (the script keeps its brackets)')
+    ap.add_argument('--latin-ellipsis', action='store_true',
+                    help='draw the ellipsis … from the Latin font (dots on the baseline) instead of the Japanese font (dots mid-height)')
+    ap.add_argument('--choice-marker', metavar='KANJI',
+                    help='with --proportional: a kanji the game never shows, made a blank glyph and named in the widths file; '
+                         'applysheet.py --wrap puts it first in every choice and exepatch.py centres such a string by its real width')
     ap.add_argument('--out', required=True, help='the .ttf to write')
     a = ap.parse_args(argv)
     if a.proportional and not a.widths:

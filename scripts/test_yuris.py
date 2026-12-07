@@ -200,6 +200,22 @@ def dialog_ybn():
         (10, [(1, 3, tok('メッセージ')), (0, 3, tok('確認')), (14, 1, b'B\x01\x00\x01')])])
 
 
+LABEL_VAR = b'H\x03\x00$\xc0\x0c'       # a variable
+PLUS = b'+\x00\x00'                      # the operator token
+
+
+def backlog_ybn():
+    """The way the engine builds the backlog line of a choice: an expression  '＜選択肢：' + variable + '＞'  (the two
+    strings are tokens inside one argument, not arguments of their own), a plain string argument for the entry
+    with nothing chosen, and a string and a jump after them that have to move with the edits."""
+    label = tok('＜選択肢：') + LABEL_VAR + PLUS + tok('＞') + PLUS
+    return build_ybn([
+        (53, [(0, 1, LABEL_VAR), (0, 1, label)]),
+        (53, [(0, 1, LABEL_VAR), (0, 3, tok('＜選択肢＞'))]),
+        (53, [(0, 3, tok('x')), (0, 3, tok('後ろの文字列'))]),
+        (44, [(0, 1, b'H\x03\x00@\x17\x0b'), (0, 0, None), (0, 0, None)])])
+
+
 def rpn(token, env):
     """Evaluate an expression of a compiled script (see ystb.py): H variable, B / W number, V ... ) array
     element and the operators = Z(>=) S(<=) & | * +. env: {variable number: value or {index: value}}."""
@@ -285,6 +301,36 @@ class FormatTests(unittest.TestCase):
         self.assertEqual(z.args[jumps[0]][3], start - 1)                                # before the string: stays
         self.assertEqual(z.args[jumps[1]][3], end + 1 + delta)                          # after it: moves with the data
 
+    def test_strings_inside_an_expression_are_found_and_replaced(self):
+        data = backlog_ybn()
+        y = ystb.Ystb(data, KEY)
+        lits = y.literals()
+        self.assertEqual([t for _, t in lits], ['＜選択肢：', '＞', '＜選択肢＞', 'x', '後ろの文字列'])
+        # strings() lists whole arguments only, so it never saw the two pieces of the expression
+        self.assertEqual([s for _, s in y.strings()], ['＜選択肢＞', 'x', '後ろの文字列'])
+        self.assertEqual(ystb.Ystb(data, KEY).to_bytes(), data)
+        y.set_literal(lits[0][0], '<Lua chon: ')
+        y.set_literal(lits[1][0], ' >')
+        z = ystb.Ystb(y.to_bytes(), KEY)
+        self.assertEqual([t for _, t in z.literals()], ['<Lua chon: ', ' >', '＜選択肢＞', 'x', '後ろの文字列'])
+        # the expression is still one argument: new label, the variable, the operator, new mark, the operator
+        self.assertEqual(z.token(1), tok('<Lua chon: ') + LABEL_VAR + PLUS + tok(' >') + PLUS)
+        self.assertEqual([s for _, s in z.strings()], ['＜選択肢＞', 'x', '後ろの文字列'])   # the others moved with it
+        jumps = [a for a in z.args if (a[0], a[1]) == (0, 0)]
+        self.assertEqual([a[2] for a in jumps], [JUMP, JUMP])                                   # and the jumps kept their targets
+        with self.assertRaises(ystb.YstbError):
+            y.set_literal(lits[0][0] + 1, 'x')                 # not where a string starts
+        with self.assertRaises(ystb.YstbError):
+            y.set_literal(lits[0][0], 'a"b')                   # a compiled string cannot hold a double quote
+
+    def test_two_texts_for_the_same_string_are_refused(self):
+        y = ystb.Ystb(backlog_ybn(), KEY)
+        off = y.literals()[2][0]                               # the whole-argument '＜選択肢＞'
+        y.set_string(3, 'A')                                   # the same bytes, set as an argument
+        y.set_literal(off, 'B')
+        with self.assertRaises(ystb.YstbError):
+            y.to_bytes()
+
 
 class RoundTrip(unittest.TestCase):
     def setUp(self):
@@ -299,6 +345,12 @@ class RoundTrip(unittest.TestCase):
 
     def tearDown(self):
         self._tmp.cleanup()
+
+    def rows(self, tab):
+        wb = load_workbook(self.sheet, read_only=True)
+        rows = list(wb[tab].iter_rows(values_only=True))
+        wb.close()
+        return rows
 
     def apply(self, *extra, filled=None, apply=True):
         out = os.path.join(self.tmp, 'patch')
@@ -480,6 +532,49 @@ class RoundTrip(unittest.TestCase):
         y7 = [s for _, s in ystb.Ystb(ys.read(ys.by_name['ysbin\\yst00007.ybn']), KEY).strings()]
         self.assertEqual(y7, ['x', 'Xac nhan', 'メッセージ', 'Xac nhan'])       # every place that sets the title
         self.assertIn('accents removed', read_text(os.path.join(out, 'applysheet_report.csv'), 'utf-8-sig'))
+
+    def test_backlog_label_of_a_choice_is_translated_inside_its_expression(self):
+        self.assertNotIn('backlog_label', [r[1] for r in self.rows('System')])      # no such script in this game
+        build_ypf(os.path.join(self.game, DATA, 'pac', 'ysbin.ypf'), list(YSBIN.items()) + [('ysbin\\yst00006.ybn', backlog_ybn())])
+        sheet = os.path.join(self.tmp, 'sheet_backlog.xlsx')
+        code, _ = run(extractsheet.main, '--game', self.game, '--out', sheet)
+        self.assertEqual(code, 0)
+        wb = load_workbook(sheet, read_only=True)
+        rows = list(wb['System'].iter_rows(values_only=True))
+        wb.close()
+        # one row per text: the opening label, the closing mark, the label of "nothing chosen yet"
+        self.assertEqual([(r[4], r[5]) for r in rows[1:] if r[1] == 'backlog_label'],
+                         [('yst00006.ybn', '＜選択肢：'), ('yst00006.ybn', '＞'), ('yst00006.ybn', '＜選択肢＞')])
+        fill(sheet, self.filled, {('System', 'jp_text', '＜選択肢：'): {'vi_text': '<Lua chon:'},
+                                  ('System', 'jp_text', '＞'): {'vi_text': '>'},
+                                  ('System', 'jp_text', '＜選択肢＞'): {'vi_text': '<Lua chon>'}})
+        code, text, out = self.apply()
+        self.assertEqual(code, 0, text)
+        ys = ypf.Ypf(os.path.join(out, DATA, 'pac', 'ysbin.ypf'))
+        z = ystb.Ystb(ys.read(ys.by_name['ysbin\\yst00006.ybn']), KEY)
+        # a spreadsheet cell keeps no spaces at its ends, so the tool puts back the one between label, text and mark
+        self.assertEqual([t for _, t in z.literals()], ['<Lua chon: ', ' >', '<Lua chon>', 'x', '後ろの文字列'])
+        self.assertEqual(z.token(1), tok('<Lua chon: ') + LABEL_VAR + PLUS + tok(' >') + PLUS)
+        self.assertNotIn('problem', read_text(os.path.join(out, 'applysheet_report.csv'), 'utf-8-sig'))
+        # the other scripts are as they were
+        self.assertEqual(ys.read(ys.by_name['ysbin\\yst00004.ybn']), YSBIN['ysbin\\yst00004.ybn'])
+
+    def test_backlog_label_that_is_not_in_the_script_is_reported_as_stale(self):
+        build_ypf(os.path.join(self.game, DATA, 'pac', 'ysbin.ypf'), list(YSBIN.items()) + [('ysbin\\yst00006.ybn', backlog_ybn())])
+        sheet = os.path.join(self.tmp, 'sheet_backlog.xlsx')
+        run(extractsheet.main, '--game', self.game, '--out', sheet)
+        fill(sheet, self.filled, {('System', 'jp_text', '＜選択肢：'): {'vi_text': '<Lua chon:'}})
+        wb = load_workbook(self.filled)
+        ws = wb['System']
+        head = {c.value: i + 1 for i, c in enumerate(ws[1])}
+        for r in range(2, ws.max_row + 1):
+            if ws.cell(row=r, column=head['jp_text']).value == '＜選択肢：':
+                ws.cell(row=r, column=head['key']).value = 'yst00099.ybn'      # a script this game does not have
+        wb.save(self.filled)
+        code, text, out = self.apply()
+        self.assertIn('stale 1', text)
+        self.assertIn('no string "＜選択肢：" in yst00099.ybn', text)
+        self.assertFalse(os.path.exists(out))                  # nothing usable, so no patch is written
 
     def test_suggest_map_can_use_kanji_only(self):
         fill(self.sheet, self.filled, {('op1', 'line_no', 6): {'vi_text': 'Tiếng Việt đẹp'}})
@@ -689,7 +784,8 @@ class FontTests(unittest.TestCase):
         with open(mp, 'w', encoding='utf-8') as f:
             json.dump(mapping, f, ensure_ascii=False)
         d = dict(map=mp, latin=latin, japanese=jp, japanese_index=0, game=None, name='Test Face', scale=0.94, ascent=750,
-                 proportional=False, tracking=0, widths=os.path.join(tmp, 'out.widths.json'), out=os.path.join(tmp, 'out.ttf'))
+                 proportional=False, tracking=0, bracket_quotes=False, latin_ellipsis=False, choice_marker=None,
+                 widths=os.path.join(tmp, 'out.widths.json'), out=os.path.join(tmp, 'out.ttf'))
         d.update(kw)
         return argparse.Namespace(**d)
 
@@ -726,6 +822,118 @@ class FontTests(unittest.TestCase):
             self.assertEqual(missing, [])
             # a Japanese glyph moves down so its em box (-120..880) fits the cell (-250..750)
             self.assertEqual(f['glyf'][cm[0x3042]].yMin, -100 - 130)
+
+    def test_bracket_quotes_draw_the_corner_brackets_as_hanging_double_quotes(self):
+        import json
+        from fontTools.ttLib import TTFont
+        with tempfile.TemporaryDirectory() as tmp:
+            latin, jp = os.path.join(tmp, 'latin.ttf'), os.path.join(tmp, 'jp.ttf')
+            # the quote: advance 700, ink 50..450 (side bearings 50 and 250), at 0.94 -> bearing 47
+            tiny_font(latin, 1000, {0x20: (250, (0, 0, 1, 1)), 0x22: (700, (50, 500, 450, 700)), 0x61: (500, (50, 0, 450, 400))})
+            tiny_font(jp, 1000, {0x3042: (1000, (50, -100, 950, 850)), 0x300C: (1000, (500, 300, 900, 850)),
+                                 0x300D: (1000, (100, 300, 500, 850))})
+            a0 = self.args(tmp, latin, jp, {})
+            buildfont.build(a0)
+            with TTFont(a0.out) as plain:
+                self.assertEqual(plain['glyf']['uni300C'].xMax, 900)         # without the option: the Japanese glyph
+            a = self.args(tmp, latin, jp, {}, bracket_quotes=True, proportional=True,
+                          widths=os.path.join(tmp, 'q.widths.json'), out=os.path.join(tmp, 'q.ttf'))
+            buildfont.build(a)
+            f = TTFont(a.out)
+            cm, hm, gl = f.getBestCmap(), f['hmtx'], f['glyf']
+            o, c = gl[cm[0x300C]], gl[cm[0x300D]]
+            self.assertEqual((hm[cm[0x300C]][0], hm[cm[0x300D]][0]), (1000, 1000))     # the engine's full cell is kept
+            self.assertGreater(o.numberOfContours, 0)
+            self.assertGreater(c.numberOfContours, 0)
+            self.assertEqual(o.xMax, 1000 - 47)                              # opening quote flush right
+            self.assertEqual(c.xMin, 47)                                     # closing quote flush left
+            self.assertEqual(o.xMax - o.xMin, c.xMax - c.xMin)               # the same quote
+            self.assertLessEqual(o.xMax - o.xMin, 400)                       # not the wide Japanese bracket
+            with open(a.widths, encoding='utf-8') as fh:
+                w = json.load(fh)
+            self.assertNotIn(str(0x8175), w['double'])                     # no width: the exe patch leaves 「 」 alone
+            self.assertNotIn(str(0x8176), w['double'])
+
+    def test_latin_ellipsis_sits_on_the_baseline_and_gets_its_own_width(self):
+        import json
+        from fontTools.ttLib import TTFont
+        with tempfile.TemporaryDirectory() as tmp:
+            latin, jp = os.path.join(tmp, 'latin.ttf'), os.path.join(tmp, 'jp.ttf')
+            # Latin ellipsis: advance 600, three dots 50..550 on the baseline; Japanese one: mid-height, full cell
+            tiny_font(latin, 1000, {0x20: (250, (0, 0, 1, 1)), 0x2026: (600, (50, 0, 550, 100))})
+            tiny_font(jp, 1000, {0x3042: (1000, (50, -100, 950, 850)), 0x2026: (1000, (100, 300, 900, 450))})
+            # without the option nothing asks for U+2026 here, so the font does not carry it
+            a0 = self.args(tmp, latin, jp, {})
+            buildfont.build(a0)
+            with TTFont(a0.out) as plain:
+                self.assertNotIn(0x2026, plain.getBestCmap())
+            # proportional: its own shape and advance (0.94 * 600 = 564), and the width the exe patch needs
+            a = self.args(tmp, latin, jp, {}, latin_ellipsis=True, proportional=True,
+                          widths=os.path.join(tmp, 'p.widths.json'), out=os.path.join(tmp, 'p.ttf'))
+            buildfont.build(a)
+            with TTFont(a.out) as f:
+                cm, g = f.getBestCmap(), f['glyf']
+                gl = g[cm[0x2026]]
+                self.assertEqual(f['hmtx'][cm[0x2026]][0], 564)
+                self.assertEqual((gl.yMin, gl.xMin, gl.xMax), (0, 47, 517))     # on the baseline, not mid-height
+            with open(a.widths, encoding='utf-8') as fh:
+                w = json.load(fh)
+            self.assertEqual(w['double'][str(0x8163)], 208)                  # round(564 * 23 * 16 / 1000)
+            # fixed cell: a full cell, dots flush left with their own bearing
+            b = self.args(tmp, latin, jp, {}, latin_ellipsis=True, out=os.path.join(tmp, 'f.ttf'))
+            buildfont.build(b)
+            with TTFont(b.out) as f:
+                cm = f.getBestCmap()
+                self.assertEqual(f['hmtx'][cm[0x2026]][0], 1000)
+                self.assertEqual((f['glyf'][cm[0x2026]].xMin, f['glyf'][cm[0x2026]].yMin), (47, 0))
+
+    def test_latin_ellipsis_needs_an_ellipsis_in_the_latin_font(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            latin, jp = os.path.join(tmp, 'latin.ttf'), os.path.join(tmp, 'jp.ttf')
+            tiny_font(latin, 1000, {0x61: (500, (50, 0, 450, 400))})
+            tiny_font(jp, 1000, {0x3042: (1000, (50, -100, 950, 850))})
+            with self.assertRaises(SystemExit):
+                buildfont.build(self.args(tmp, latin, jp, {}, latin_ellipsis=True))
+
+    def test_choice_marker_is_a_blank_glyph_with_a_tiny_width_named_in_the_widths_file(self):
+        import json
+        from fontTools.ttLib import TTFont
+        with tempfile.TemporaryDirectory() as tmp:
+            latin, jp = os.path.join(tmp, 'latin.ttf'), os.path.join(tmp, 'jp.ttf')
+            tiny_font(latin, 1000, {0x20: (250, (0, 0, 1, 1)), 0x61: (500, (50, 0, 450, 400))})
+            tiny_font(jp, 1000, {0x3042: (1000, (50, -100, 950, 850))})
+            a = self.args(tmp, latin, jp, {}, proportional=True, choice_marker='侶')
+            buildfont.build(a)
+            with TTFont(a.out) as f:
+                self.assertEqual(f['glyf'][f.getBestCmap()[0x4FB6]].numberOfContours, 0)       # no ink
+            with open(a.widths, encoding='utf-8') as fh:
+                w = json.load(fh)
+            code = '侶'.encode('cp932')
+            code = code[0] << 8 | code[1]
+            self.assertEqual(w['marker'], code)
+            self.assertEqual(w['double'][str(code)], 1)                                         # a sixteenth of a pixel
+            self.assertIn(code, w['blank'])
+
+    def test_choice_marker_must_be_an_unused_kanji_and_needs_proportional_widths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            latin, jp = os.path.join(tmp, 'latin.ttf'), os.path.join(tmp, 'jp.ttf')
+            tiny_font(latin, 1000, {0x20: (250, (0, 0, 1, 1)), 0x61: (500, (50, 0, 450, 400)), 0x1EBF: (500, (50, 0, 450, 400))})
+            tiny_font(jp, 1000, {0x3042: (1000, (50, -100, 950, 850))})
+            with self.assertRaises(SystemExit):                    # no widths file without --proportional
+                buildfont.build(self.args(tmp, latin, jp, {}, choice_marker='侶'))
+            for bad in ('a', 'あ', 'ab'):                      # a letter, a kana, two characters
+                with self.assertRaises(SystemExit):
+                    buildfont.build(self.args(tmp, latin, jp, {}, proportional=True, choice_marker=bad))
+            with self.assertRaises(SystemExit):                    # already a stand-in
+                buildfont.build(self.args(tmp, latin, jp, {'ế': '侶'}, proportional=True, choice_marker='侶'))
+
+    def test_bracket_quotes_needs_a_quote_in_the_latin_font(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            latin, jp = os.path.join(tmp, 'latin.ttf'), os.path.join(tmp, 'jp.ttf')
+            tiny_font(latin, 1000, {0x61: (500, (50, 0, 450, 400))})
+            tiny_font(jp, 1000, {0x3042: (1000, (50, -100, 950, 850))})
+            with self.assertRaises(SystemExit):
+                buildfont.build(self.args(tmp, latin, jp, {}, bracket_quotes=True))
 
     def test_build_font_refuses_a_stand_in_for_a_letter_the_latin_font_lacks(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -767,23 +975,31 @@ class FontTests(unittest.TestCase):
             self.assertFalse(os.path.exists(a.widths))
 
 
-def widths_json(path, single, double=None, blank=(), ref=23):
+def widths_json(path, single, double=None, blank=(), ref=23, marker=None):
     import json
+    data = {'ref': ref, 'unit': 16, 'font': 'T', 'single': {str(k): v for k, v in single.items()},
+            'double': {str(k): v for k, v in (double or {}).items()}, 'blank': list(blank)}
+    if marker is not None:
+        data['marker'] = marker
     with open(path, 'w', encoding='utf-8') as f:
-        json.dump({'ref': ref, 'unit': 16, 'font': 'T', 'single': {str(k): v for k, v in single.items()},
-                   'double': {str(k): v for k, v in (double or {}).items()}, 'blank': list(blank)}, f)
+        json.dump(data, f)
 
 
 class LineWrapTests(unittest.TestCase):
     SPACE = 'ｱ'                                   # the stand-in the game stores a space as (cp932 0xB1)
 
-    def wrapper(self, **kw):
+    MARK = bytes([0x98, 0xD2]).decode('cp932')    # the blank double-byte marker (cp932 0x98D2)
+
+    def wrapper(self, marker=False, **kw):
         with tempfile.TemporaryDirectory() as tmp:
             p = os.path.join(tmp, 'w.json')
             # every letter 10 px wide, the space 5 px; a full-width character is 23 px on the grid and 20 px drawn
             single = {c: 160 for c in list(range(0x41, 0x5B)) + list(range(0x61, 0x7B))}
             single[0xB1] = 80
-            widths_json(p, single, {0x82A0: 320}, blank=[0xB1])
+            if marker:
+                widths_json(p, single, {0x82A0: 320, 0x98D2: 1}, blank=[0xB1, 0x98D2], marker=0x98D2)
+            else:
+                widths_json(p, single, {0x82A0: 320}, blank=[0xB1])
             return linewrap.Wrapper(p, self.SPACE, **kw)
 
     def lines(self, text):
@@ -827,6 +1043,44 @@ class LineWrapTests(unittest.TestCase):
         # the engine reads a macro name up to the first character that is not a letter or '.': '(' ends it by itself
         self.assertEqual(w.wrap('abcd' + self.SPACE + '(abc)'), 'abcd\\r(abc)')
         self.assertEqual(w.wrap('abcd' + self.SPACE + 'abc.'), 'abcd\\r' + self.SPACE + 'abc.')
+
+    def test_a_quoted_line_continues_with_the_double_byte_blank_so_every_line_is_indented_the_same(self):
+        # the engine indents a line by the width of the first character of the line before it: after a break
+        # a quoted line starts with the full-width blank, whether or not the word starts with a letter
+        w = self.wrapper(marker=True, grid_px=130, prop_px=100)
+        mk = self.MARK
+        out = w.wrap(self.SPACE.join(['abcd'] * 5), 0, 0, True)
+        lines = self.lines(out)
+        self.assertEqual(len(lines), 3)
+        self.assertEqual(lines[0], 'abcd' + self.SPACE + 'abcd')
+        for line in lines[1:]:
+            self.assertTrue(line.startswith(mk), line)
+            self.assertFalse(line.startswith(mk + self.SPACE), line)
+        w = self.wrapper(marker=True, grid_px=60, prop_px=60)
+        out = w.wrap('abcd' + self.SPACE + '(abc)', 0, 0, True)           # a word that needs no joiner gets it too
+        self.assertEqual(out, 'abcd' + '\\r' + mk + '(abc)')
+
+    def test_the_blank_at_the_start_of_a_line_takes_23_grid_px(self):
+        w = self.wrapper(marker=True, grid_px=100, prop_px=1000)
+        # line 2 = the blank (23 on the grid) + abcd (44) = 67; adding ' abcd' (11 + 44) would make 122 > 100
+        out = w.wrap(self.SPACE.join(['abcdefgh', 'abcd', 'abcd']), 0, 0, True)
+        lines = self.lines(out)
+        self.assertEqual(lines[1], self.MARK + 'abcd')
+        self.assertEqual(lines[2], self.MARK + 'abcd')
+        for line in lines[1:]:
+            self.assertLessEqual(sum(w.char(c)[0] for c in line), 100, line)
+
+    def test_a_break_the_translator_typed_in_a_quoted_line_gets_the_blank_in_place_of_spaces(self):
+        w = self.wrapper(marker=True, grid_px=1000, prop_px=1000)
+        mk = self.MARK
+        out = w.wrap('abcd' + '\\r' + self.SPACE + self.SPACE + 'efgh', 0, 0, True)
+        self.assertEqual(out, 'abcd' + '\\r' + mk + 'efgh')
+        out = w.wrap('abcd' + '\\r' + mk + 'efgh', 0, 0, True)                  # already there: not doubled
+        self.assertEqual(out, 'abcd' + '\\r' + mk + 'efgh')
+        # without the flag (narration), or without a marker in the widths file, the old behaviour
+        self.assertEqual(w.wrap('abcd' + self.SPACE + 'abcd'), 'abcd' + self.SPACE + 'abcd')
+        w2 = self.wrapper(grid_px=60, prop_px=60)
+        self.assertEqual(w2.wrap('abcd' + self.SPACE + 'abcd', 0, 0, True), 'abcd\\r' + self.SPACE + 'abcd')
 
 
 def fake_exe(enum_calls=2, overlay=b'', imports=('LoadLibraryA', 'GetProcAddress', 'EnumFontFamiliesExA'), hooks=True):
@@ -1200,6 +1454,7 @@ class HookEmulationTests(unittest.TestCase):
     PASSES = [(0, 1), (1, 1), (1, 1), (1, 1), (-1, 1), (-1, 1), (-1, 1), (0, 0)]       # (x offset, flag)
     DY = [0, 1, 0, -1, 1, 0, -1, 0]                                                   # and the y offset of each
     STACK, STR = 0x200000, 0x300000
+    MARKER = None
 
     def setUp(self):
         try:
@@ -1207,7 +1462,10 @@ class HookEmulationTests(unittest.TestCase):
         except ImportError:
             self.skipTest('capstone is not installed')
         self.single = {0x61: 184, 0x6D: 294, 0x69: 80, 0xB1: 92 | 0x8000}      # a 11.5 px, m 18.4, i 5, the blank 5.75
-        new, self.code, self.labels = exepatch.patch(fake_exe()[0], self.single, {0x82A0: 368})
+        self.double = {0x82A0: 368}
+        if self.MARKER:
+            self.double[self.MARKER] = 1 | 0x8000                                 # the blank marker, a sixteenth of a pixel
+        new, self.code, self.labels = exepatch.patch(fake_exe()[0], self.single, self.double, marker=self.MARKER)
         pe = exepatch.Pe(new)
         name, va, vs, rp, rs = pe.secs[2]
         self.cpu = Cpu86()
@@ -1286,6 +1544,63 @@ class HookEmulationTests(unittest.TestCase):
         self.assertEqual(self.draw(b'm', 40, 36, 0, font=b'MS Mincho'), 40)
         self.assertEqual(self.draw(b'm', 41, 36, 0, font=b'VN Mincho P'), 41)         # the first draw of a line: no drift yet
         self.assertEqual(self.draw(b'mama', 100, 80, 0), 100)                          # several characters: hook 2's business
+
+
+class CenterHookTests(HookEmulationTests):
+    """The same hook with a marker compiled in: everything above must still hold, and a string of several
+    characters that starts with the marker is drawn centred on x = 512, whatever x the engine asked for."""
+    MARKER = 0x98D2
+    MK = bytes([0x98, 0xD2])
+
+    def drawn(self, text, x=0):
+        return self.draw(self.MK + text, x, 80, 0)
+
+    def centred(self, real, center=512):
+        return (center * 32 + 16 - real) >> 5     # real: the string's width in 1/16 px; the same arithmetic as the hook
+
+    def test_a_marked_string_is_centred_on_the_middle_of_the_screen_by_its_real_width(self):
+        # the marker is a sixteenth of a pixel; mmaa is 294 + 294 + 184 + 184 sixteenths
+        real = 1 + 294 + 294 + 184 + 184
+        self.assertEqual(self.drawn(b'mmaa'), self.centred(real))
+        self.assertEqual(self.drawn(b'mmaa'), 482)                # 59.8 px wide: starts 29.9 px left of the middle
+        self.assertEqual(self.drawn(b'iiii'), self.centred(1 + 4 * 80))
+
+    def test_the_x_the_engine_asks_for_does_not_matter(self):
+        # a choice is drawn from x = 0: the script's own centring comes out negative and is clamped
+        self.assertEqual(self.drawn(b'mmaa', 0), self.drawn(b'mmaa', 300))
+
+    def test_a_string_wider_than_half_the_screen_still_starts_left_of_the_middle(self):
+        self.assertLess(self.drawn(b'mmmm'), 512)
+        self.assertEqual(self.drawn(b'mmmm'), self.centred(1 + 4 * 294))
+
+    def test_a_character_without_a_width_counts_as_its_grid_step(self):
+        self.assertEqual(self.drawn(b'zz'), self.centred(1 + 2 * 11 * 16))                  # z has no width here: half a cell, 11 px
+        self.assertEqual(self.drawn(bytes([0x88, 0x9F])), self.centred(1 + 23 * 16))       # an unknown kanji too
+
+    def test_the_marker_at_the_start_of_a_line_takes_no_room(self):
+        # a continuation line of quoted text starts with the marker, one character a call: the letter after it
+        # is drawn where the marker was (the same collapse as the single-byte blank above)
+        xs = self.line([(self.MK, 23), (b'a', 11)], 29, 50, 11)
+        self.assertEqual(xs[1], xs[0])
+        xs = self.line([(b'a', 11), (self.MK, 23), (b'a', 11)], 29, 90, 11)      # inside a line it keeps its (tiny) width
+        self.assertLessEqual(abs(xs[2] - xs[1]), 12)
+
+    def test_the_middle_of_the_screen_can_be_changed(self):
+        import struct
+        _, other, _ = exepatch.patch(fake_exe()[0], self.single, self.double, marker=self.MARKER, center=300)
+        self.assertIn(struct.pack('<I', 512 * 32 + 16), bytes(self.code))
+        self.assertIn(struct.pack('<I', 300 * 32 + 16), bytes(other))
+        self.assertNotIn(struct.pack('<I', 512 * 32 + 16), bytes(other))
+
+    def test_the_marker_alone_and_strings_without_it_are_left_alone(self):
+        self.assertEqual(self.draw(self.MK, 100, 80, 0), 100)         # one character a call, as the story window draws a continuation line
+        self.assertEqual(self.draw(b'mmaa', 100, 80, 0), 100)         # no marker
+        self.assertEqual(self.draw(b'a' + self.MK + b'mm', 100, 80, 0), 100)   # the marker is not first
+        self.assertEqual(self.draw(self.MK + b'mmaa', 100, 80, 0, font=b'MS Mincho'), 100)   # another font
+
+    def test_the_marker_needs_a_width(self):
+        with self.assertRaises(exepatch.PatchError):
+            exepatch.patch(fake_exe()[0], self.single, {0x82A0: 368}, marker=self.MARKER)
 
 
 if __name__ == '__main__':
