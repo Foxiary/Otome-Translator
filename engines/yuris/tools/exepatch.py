@@ -9,8 +9,10 @@ position: half a cell for a single-byte character, a whole cell for a double-byt
 the glyph looks like. With Latin letters that gives gaps ("l i u") and cramped wide letters.
 This patch keeps that fixed grid as the engine's own bookkeeping (line breaks, positions) but
 moves each drawn character by the difference between its real width (widths.json, made by
-buildfont.py) and the grid step, summed over the characters before it on the same line. Text
-longer than one character per call (menus, labels) is advanced by the real widths directly.
+buildfont.py) and the step the engine took, summed over the characters before it on the same
+line. The step is read from the x values the engine asks for, not worked out from the font size:
+the backlog lays its text out 13% tighter than the font cell says. Text longer than one
+character per call (menus, labels) is advanced by the real widths directly.
 
 It only touches text drawn in a font whose face name begins with "VN" (the stand-in font from
 buildfont.py), so every other font in the game behaves as before.
@@ -243,6 +245,8 @@ class Asm:
 
 
 JE, JNE, JB, JAE, JBE, JA = 0x4, 0x5, 0x2, 0x3, 0x6, 0x7
+JL, JGE, JLE, JG = 0xC, 0xD, 0xE, 0xF         # signed
+UNKNOWN = 0x7FFFFFFF                            # "this character has no width in widths.json"
 
 
 def at(va):
@@ -342,34 +346,50 @@ def build_code(base, imports, with_font):
     a.imul3(EAX, EAX, 24); a.lea(EBP, M(EAX, disp=ST))
     a.mov(EAX, at(RR)); a.inc(EAX); a.and_(EAX, LINES - 1); a.mov(at(RR), EAX)
     a.mov(M(EBP), EDX)
-    a.mov(M(EBP, disp=4), -10000); a.mov(M(EBP, disp=8), -10000)
+    a.mov(M(EBP, disp=4), -10000); a.mov(M(EBP, disp=8), 0)
     a.mov(M(EBP, disp=12), 0); a.mov(M(EBP, disp=16), 0)
+    # A character is drawn in several passes (an outline at x-1 / x+1, then the character itself) and the
+    # first of them is at the exact x the script asked for. The line slot holds the character in progress:
+    #   +4 A its x, +8 E what it adds to the drawn position (its real width), +12 D its drift, +16 its grid width.
+    # The step the engine took from the last character to this one is read from the x values themselves
+    # (x - A), because some screens (the backlog) lay text out with another size than the font cell says.
     a.label('h1_f')
-    a.mov(EAX, EBX); a.sub(EAX, M(EBP, disp=4)); a.add(EAX, 1); a.cmp(EAX, 2); a.jcc(JBE, 'h1_same')
-    a.mov(EAX, EBX); a.sub(EAX, M(EBP, disp=8)); a.add(EAX, 1); a.cmp(EAX, 2); a.jcc(JBE, 'h1_next')
-    a.xor(ECX, ECX)                            # a fresh line: no drift yet
-    a.mov(M(disp=FRESH), 1); a.jmp('h1_have')
-    a.label('h1_same')                         # a redraw of the character just committed: same place, nothing to update
+    a.mov(EAX, EBX); a.sub(EAX, M(EBP, disp=4))   # eax = step from the character in progress
+    a.lea(ECX, M(EAX, disp=2)); a.cmp(ECX, 4); a.jcc(JBE, 'h1_same')   # within 2 px: another pass of it
+    a.lea(ECX, M(EAX, EAX, 1))                 # ecx = twice the step
+    a.mov(EDX, M(EBP, disp=16))                # the grid width of the character before
+    a.cmp(ECX, EDX); a.jcc(JL, 'h1_fresh')     # a step shorter than half of it, or backwards: a new line
+    a.lea(EDX, M(EDX, EDX, 2, 2))              # 3 * grid + 2
+    a.cmp(ECX, EDX); a.jcc(JG, 'h1_fresh')     # a step longer than one and a half of it: a gap, a new line
+    a.mov(ECX, M(EBP, disp=12))                # drift so far
+    a.mov(EDX, M(EBP, disp=8))
+    a.cmp(EDX, UNKNOWN); a.jcc(JE, 'h1_nk')    # the character before has no known width: leave the drift
+    a.add(ECX, EDX)
+    a.mov(EDX, EAX); a.shl(EDX, 4); a.sub(ECX, EDX)
+    a.label('h1_nk')
+    a.mov(M(disp=FRESH), 0); a.jmp('h1_upd')
+    a.label('h1_fresh')                        # a fresh line: no drift yet
+    a.xor(ECX, ECX)
+    a.mov(M(disp=FRESH), 1)
+    a.label('h1_upd')                          # ecx = this character's drift: it becomes the one in progress
+    a.mov(M(EBP, disp=4), EBX)
+    a.mov(M(EBP, disp=12), ECX)
+    a.mov(EAX, at(WP))
+    a.cmp(at(KNOWN), 0); a.jcc(JNE, 'h1_k')
+    a.mov(EAX, UNKNOWN); a.jmp('h1_e')
+    a.label('h1_k')
+    a.cmp(at(FRESH), 0); a.jcc(JE, 'h1_e')     # a blank at the start of a line (the stand-in space after an
+    a.cmp(at(BLANK), 0); a.jcc(JE, 'h1_e')     # in-game line break) takes no room
+    a.xor(EAX, EAX)
+    a.label('h1_e')
+    a.mov(M(EBP, disp=8), EAX)
+    a.mov(EAX, at(GW)); a.shr(EAX, 4); a.mov(M(EBP, disp=16), EAX)
+    a.jmp('h1_have')
+    a.label('h1_same')                         # another pass of the character in progress: same drift
     a.mov(ECX, M(EBP, disp=12))
-    a.lea(EAX, M(ECX, disp=8)); a.sar(EAX, 4); a.add(EAX, EBX)
-    a.mov(M(ESP, disp=28), EAX); a.jmp('h1_out')
-    a.label('h1_next')                         # the character after the last one drawn
-    a.mov(ECX, M(EBP, disp=16))
-    a.mov(M(disp=FRESH), 0)
     a.label('h1_have')                         # ecx = drift in 1/16 pixel
     a.lea(EAX, M(ECX, disp=8)); a.sar(EAX, 4); a.add(EAX, EBX)
     a.mov(M(ESP, disp=28), EAX)                # x to draw at
-    a.cmp(M(ESP, disp=36 + 0x50), 0)           # only the centre pass (flag 0) commits
-    a.jcc(JNE, 'h1_out')
-    a.mov(M(EBP, disp=4), EBX)
-    a.mov(EAX, at(GW)); a.shr(EAX, 4); a.add(EAX, EBX); a.mov(M(EBP, disp=8), EAX)
-    a.mov(M(EBP, disp=12), ECX)
-    a.mov(EAX, at(WP))
-    a.cmp(at(FRESH), 0); a.jcc(JE, 'h1_c')     # a blank at the start of a line (the stand-in space after an
-    a.cmp(at(BLANK), 0); a.jcc(JE, 'h1_c')     # in-game line break) takes no room
-    a.xor(EAX, EAX)
-    a.label('h1_c')
-    a.add(ECX, EAX); a.sub(ECX, at(GW)); a.mov(M(EBP, disp=16), ECX)
     a.label('h1_out')
     a.popad(); a.popfd()
     a.mov(M(ESP, disp=0x58), EAX)              # the instructions the hook replaced

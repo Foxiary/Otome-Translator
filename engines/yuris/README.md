@@ -177,7 +177,12 @@ new font.)
   call at positions from its own fixed grid (11 px per single-byte, 23 px per double-byte character; the
   layout ignores the X stored by `\TD.SIZE`, so that could not be changed from the scripts). The patch keeps
   the grid for the engine's bookkeeping and shifts what is *drawn*: per text line (found by its y) it
-  sums `real width - grid step` of the characters before and adds that to x. Menus and labels that are
+  sums `real width - step` of the characters before and adds that to x. The step is read from the x
+  values the engine asks for (the first of a character's nine draw calls is at its exact x; the others
+  are the outline, one pixel either side), **not** worked out from the font cell: the backlog steps 10 px
+  per half-width character with the same 23 px cell, and a cell-based step made the text pack tighter
+  with every letter until the outlines covered the letters before. A step that is far from the
+  previous character's grid width (a gap, a new line) starts the line again without drift. Menus and labels that are
   drawn as whole strings are advanced by the real widths. A blank at the start of a line has no width.
   With `--font-file` the call that lists the installed fonts first loads that file as a private font
   (`AddFontResourceExA`, `FR_PRIVATE`: for the game process only), so the player installs nothing; the
@@ -214,7 +219,7 @@ install it in Windows), only with the spacing described at the start of this sec
 - **The game was never played through with a patch.** The patch was checked by reading it back. Single
   translated lines (narration, dialogue, a line with `\r`, one with `\TXSG(101)`) were shown in a
   scratch copy of the game started with the patched `scenario.ypf` and `ysbin.ypf`: each appeared
-  complete, which is what the lexer change is for. Choice lines, glossary titles and the backlog were
+  complete, which is what the lexer change is for. Choice lines and glossary titles were
   not looked at. The font was checked by drawing the patched story lines through Windows GDI
   (`CreateFont` with the Shift-JIS charset, `TextOutA` on the cp932 bytes, the font loaded for that
   process only): GDI picks the face, reports an average width of half a cell, and whole-string and
@@ -222,7 +227,9 @@ install it in Windows), only with the spacing described at the start of this sec
 - **The proportional spacing and `--wrap`** were checked in a scratch copy of the game (patched exe,
   `VNMinchoP.ttf`, the full patched scripts) on narration and dialogue lines, long ones included: no
   letter is clipped, words are not cut and lines stay in the window; the title screen draws as before.
-  Not looked at with the patch: choices, the backlog, the name-entry window, the glossary and other
+  The backlog is drawn clean too (a first build assumed the engine's step from the font cell and
+  garbled it, which a player found; `HookEmulationTests` now runs the hook on both steps).
+  Not looked at with the patch: choices, the name-entry window, the glossary and other
   screens that draw whole strings, a long play-through, and whether old saves load. Names filled in by
   the game are only estimated for the wrap (88 px).
 - Without `--wrap` line breaking is the engine's: it breaks on a fixed cell count with no knowledge of

@@ -1030,5 +1030,263 @@ class ExePatchTests(unittest.TestCase):
             self.assertEqual(n, len(code), font)            # no byte of the code is left over or misread
 
 
+class Cpu86:
+    """Just enough of an x86 to run the code exepatch.py adds (decoded with capstone), so its hooks can be
+    tested on the x positions the engine would hand them."""
+    REGS = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi']
+
+    def __init__(self):
+        import capstone
+        self.cs = capstone
+        self.md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32)
+        self.md.detail = True
+        self.mem = {}
+        self.r = dict.fromkeys(self.REGS, 0)
+        self.zf = self.sf = self.cf = self.of = 0
+
+    def load(self, va, data):
+        for i, b in enumerate(data):
+            self.mem[va + i] = b
+
+    def rd(self, a, n=4):
+        return int.from_bytes(bytes(self.mem.get(a + i, 0) for i in range(n)), 'little')
+
+    def wr(self, a, v, n=4):
+        for i, b in enumerate((v & ((1 << 8 * n) - 1)).to_bytes(n, 'little')):
+            self.mem[a + i] = b
+
+    def reg(self, name):
+        if name in self.r:
+            return self.r[name]
+        if len(name) == 2 and name[1] == 'x' or name in ('si', 'di', 'bp', 'sp'):
+            return self.r['e' + name] & 0xFFFF
+        if name[1] == 'l':
+            return self.r['e' + name[0] + 'x'] & 0xFF
+        raise NotImplementedError(name)
+
+    def setreg(self, name, v):
+        if name in self.r:
+            self.r[name] = v & 0xFFFFFFFF
+        elif name in ('ax', 'cx', 'dx', 'bx'):
+            full = 'e' + name
+            self.r[full] = self.r[full] & 0xFFFF0000 | v & 0xFFFF
+        else:
+            raise NotImplementedError(name)
+
+    def addr(self, ins, op):
+        m = op.mem
+        a = m.disp
+        if m.base:
+            a += self.reg(ins.reg_name(m.base))
+        if m.index:
+            a += self.reg(ins.reg_name(m.index)) * m.scale
+        return a & 0xFFFFFFFF
+
+    def get(self, ins, op, size):
+        if op.type == self.cs.CS_OP_REG:
+            return self.reg(ins.reg_name(op.reg))
+        if op.type == self.cs.CS_OP_IMM:
+            return op.imm & ((1 << 8 * size) - 1)
+        return self.rd(self.addr(ins, op), op.size)
+
+    def put(self, ins, op, v):
+        if op.type == self.cs.CS_OP_REG:
+            self.setreg(ins.reg_name(op.reg), v)
+        else:
+            self.wr(self.addr(ins, op), v, op.size)
+
+    def flags(self, r, size, cf=None, of=None):
+        m, s = (1 << 8 * size) - 1, 1 << (8 * size - 1)
+        r &= m
+        self.zf, self.sf = int(r == 0), int(bool(r & s))
+        if cf is not None:
+            self.cf = int(cf)
+        if of is not None:
+            self.of = int(of)
+        return r
+
+    def push(self, v):
+        self.r['esp'] = (self.r['esp'] - 4) & 0xFFFFFFFF
+        self.wr(self.r['esp'], v)
+
+    def pop(self):
+        v = self.rd(self.r['esp'])
+        self.r['esp'] = (self.r['esp'] + 4) & 0xFFFFFFFF
+        return v
+
+    def cond(self, m):
+        return {'je': self.zf, 'jne': not self.zf, 'jb': self.cf, 'jae': not self.cf, 'jbe': self.cf or self.zf,
+                'ja': not (self.cf or self.zf), 'jl': self.sf != self.of, 'jge': self.sf == self.of,
+                'jle': self.zf or self.sf != self.of, 'jg': not self.zf and self.sf == self.of}[m]
+
+    def run(self, eip, stop, limit=20000):
+        for _ in range(limit):
+            if eip in stop:
+                return eip
+            ins = next(self.md.disasm(bytes(self.mem.get(eip + i, 0) for i in range(15)), eip, 1))
+            nxt, mn, ops = eip + ins.size, ins.mnemonic, ins.operands
+            size = ops[0].size if ops else 4
+            m = (1 << 8 * size) - 1
+            if mn == 'mov':
+                self.put(ins, ops[0], self.get(ins, ops[1], size))
+            elif mn == 'movzx':
+                self.put(ins, ops[0], self.get(ins, ops[1], ops[1].size))
+            elif mn == 'lea':
+                self.put(ins, ops[0], self.addr(ins, ops[1]))
+            elif mn in ('add', 'sub', 'cmp', 'and', 'or', 'xor', 'test'):
+                a, b = self.get(ins, ops[0], size), self.get(ins, ops[1], size)
+                s = 1 << (8 * size - 1)
+                if mn == 'add':
+                    r = self.flags(a + b, size, a + b > m, ~(a ^ b) & (a ^ (a + b)) & s)
+                elif mn in ('sub', 'cmp'):
+                    r = self.flags(a - b, size, a < b, (a ^ b) & (a ^ (a - b)) & s)
+                else:
+                    r = self.flags({'and': a & b, 'or': a | b, 'xor': a ^ b, 'test': a & b}[mn], size, 0, 0)
+                if mn not in ('cmp', 'test'):
+                    self.put(ins, ops[0], r)
+            elif mn in ('inc', 'dec'):
+                a = self.get(ins, ops[0], size)
+                self.put(ins, ops[0], self.flags(a + (1 if mn == 'inc' else -1), size))
+            elif mn in ('shl', 'shr', 'sar'):
+                a, n = self.get(ins, ops[0], size), ops[1].imm
+                if mn == 'sar' and a & (1 << (8 * size - 1)):
+                    a -= 1 << 8 * size
+                self.put(ins, ops[0], self.flags({'shl': a << n, 'shr': a >> n, 'sar': a >> n}[mn], size))
+            elif mn == 'imul':
+                a = self.get(ins, ops[-2], size) if len(ops) == 3 else self.get(ins, ops[0], size)
+                b = ops[-1].imm if len(ops) == 3 else self.get(ins, ops[1], size)
+                self.put(ins, ops[0], (a * (b - (1 << 32) if b >> 31 else b)) & m)
+            elif mn == 'div':
+                n = self.r['edx'] << 32 | self.r['eax']
+                d = self.get(ins, ops[0], 4)
+                self.r['eax'], self.r['edx'] = n // d & 0xFFFFFFFF, n % d
+            elif mn == 'push':
+                self.push(self.get(ins, ops[0], 4))
+            elif mn == 'pop':
+                self.put(ins, ops[0], self.pop())
+            elif mn == 'pushal':
+                esp = self.r['esp']
+                for n in self.REGS:
+                    self.push(esp if n == 'esp' else self.r[n])
+            elif mn == 'popal':
+                for n in reversed(self.REGS):
+                    v = self.pop()
+                    if n != 'esp':
+                        self.r[n] = v
+            elif mn == 'pushfd':
+                self.push(self.cf | self.zf << 6 | self.sf << 7 | self.of << 11)
+            elif mn == 'popfd':
+                f = self.pop()
+                self.cf, self.zf, self.sf, self.of = f & 1, f >> 6 & 1, f >> 7 & 1, f >> 11 & 1
+            elif mn == 'call':
+                self.push(nxt)
+                nxt = ops[0].imm
+            elif mn == 'ret':
+                nxt = self.pop()
+            elif mn == 'jmp':
+                nxt = ops[0].imm
+            elif mn.startswith('j'):
+                if self.cond(mn):
+                    nxt = ops[0].imm
+            else:
+                raise NotImplementedError('%s %s' % (mn, ins.op_str))
+            eip = nxt
+        raise RuntimeError('the emulated code did not finish')
+
+
+class HookEmulationTests(unittest.TestCase):
+    """exepatch's first hook, run on the x values the engine hands a character (one call per pass: first the
+    exact x, then the outline passes one pixel either side, last the character itself)."""
+    PASSES = [(0, 1), (1, 1), (1, 1), (1, 1), (-1, 1), (-1, 1), (-1, 1), (0, 0)]       # (x offset, flag)
+    DY = [0, 1, 0, -1, 1, 0, -1, 0]                                                   # and the y offset of each
+    STACK, STR = 0x200000, 0x300000
+
+    def setUp(self):
+        try:
+            import capstone  # noqa: F401
+        except ImportError:
+            self.skipTest('capstone is not installed')
+        self.single = {0x61: 184, 0x6D: 294, 0x69: 80, 0xB1: 92 | 0x8000}      # a 11.5 px, m 18.4, i 5, the blank 5.75
+        new, self.code, self.labels = exepatch.patch(fake_exe()[0], self.single, {0x82A0: 368})
+        pe = exepatch.Pe(new)
+        name, va, vs, rp, rs = pe.secs[2]
+        self.cpu = Cpu86()
+        self.cpu.load(pe.base + va, new[rp:rp + rs])
+        # the game's own memory the code reads: the font slot, its name and cell, the lead-byte table
+        c = self.cpu
+        c.wr(exepatch.SLOT, 0)
+        c.wr(exepatch.FONT_INDEX, 0)
+        c.wr(exepatch.FONT_NAMES, 0x310000)
+        c.wr(0x310000, 0x310010)
+        c.load(0x310010, b'VN Mincho P\0')
+        c.wr(exepatch.CELL_X, 23)
+        c.wr(exepatch.CELL_Y, 23)
+        for b in list(range(0x81, 0xA0)) + list(range(0xE0, 0xFD)):
+            c.mem[exepatch.LEAD + b] = 1
+
+    def draw(self, ch, x, y, flag, font=None):
+        c = self.cpu
+        if font:
+            c.load(0x310010, font + b'\0')
+        c.load(self.STR, ch + b'\0')
+        c.r['esp'] = self.STACK
+        c.wr(self.STACK + 0x50, flag)
+        c.wr(self.STACK + 0x54, y)
+        c.wr(self.STACK + 0x5C, self.STR)
+        c.r['eax'] = x
+        c.wr(self.STACK, 0xDEAD)                                   # where `ret` would come back to: never reached
+        c.run(self.labels['hook1'], {exepatch.HOOK1_BACK})
+        return c.rd(self.STACK + 0x58)
+
+    def line(self, text, x0, y, step, **kw):
+        """Draw text (a list of (bytes, grid step)) the way the engine does; -> [x drawn for each centre pass]."""
+        out, x = [], x0
+        for ch, st in text:
+            drawn = [self.draw(ch, x + dx, y + dy, flag, **kw) for (dx, flag), dy in zip(self.PASSES, self.DY)]
+            for (dx, flag), d in zip(self.PASSES, drawn):
+                self.assertEqual(d - drawn[0], dx, 'the outline keeps its offset around the character')
+            out.append(drawn[-1])
+            x += st
+        return out
+
+    def check_spacing(self, step):
+        text = [(c, step) for c in (b'm', b'a', b'i', b'm', b'i', b'a', b'a', b'm', b'i')]
+        xs = self.line(text, 3, 36, step)
+        for n in range(len(text) - 1):
+            real = self.single[text[n][0][0]] / 16.0
+            self.assertLessEqual(abs((xs[n + 1] - xs[n]) - real), 1, (n, xs))
+        self.assertEqual(xs[0], 3)
+
+    def test_letters_are_spaced_by_their_real_width_in_the_story_window(self):
+        self.check_spacing(11)                        # half a cell of 23
+
+    def test_and_in_the_backlog_where_the_engine_steps_less_than_the_cell(self):
+        self.check_spacing(10)                        # the backlog lays out 13% tighter, with the same font cell
+
+    def test_a_new_line_starts_without_drift(self):
+        self.line([(b'm', 11), (b'm', 11), (b'm', 11)], 3, 36, 11)
+        xs = self.line([(b'a', 11), (b'a', 11)], 3, 36, 11)          # same y, back at the left edge
+        self.assertEqual(xs[0], 3)
+        self.assertLessEqual(abs(xs[1] - xs[0] - 184 / 16.0), 1)
+        xs = self.line([(b'a', 11)], 3, 70, 11)                      # another line (y)
+        self.assertEqual(xs, [3])
+
+    def test_a_blank_at_the_start_of_a_line_takes_no_room(self):
+        xs = self.line([(b'\xb1', 11), (b'a', 11)], 29, 50, 11)
+        self.assertEqual(xs[1], xs[0])                               # the letter is drawn where the blank was
+        xs = self.line([(b'a', 11), (b'\xb1', 11), (b'a', 11)], 29, 90, 11)
+        self.assertGreater(xs[2] - xs[1], 4)                         # a blank inside a line keeps its width
+
+    def test_a_character_without_a_width_keeps_the_engines_step(self):
+        xs = self.line([(b'a', 11), (b'\x88\x9f', 23), (b'a', 11)], 3, 36, 11)
+        self.assertEqual(xs[2] - xs[1], 23)                          # the unknown kanji's own step, unchanged
+        self.assertEqual(xs[1] - xs[0], round(184 / 16.0))
+
+    def test_other_fonts_and_whole_strings_are_left_alone(self):
+        self.assertEqual(self.draw(b'm', 40, 36, 0, font=b'MS Mincho'), 40)
+        self.assertEqual(self.draw(b'm', 41, 36, 0, font=b'VN Mincho P'), 41)         # the first draw of a line: no drift yet
+        self.assertEqual(self.draw(b'mama', 100, 80, 0), 100)                          # several characters: hook 2's business
+
+
 if __name__ == '__main__':
     unittest.main()
