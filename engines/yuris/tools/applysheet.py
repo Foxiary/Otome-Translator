@@ -1,0 +1,776 @@
+# -*- coding: utf-8 -*-
+"""applysheet.py - turn a filled translation sheet back into YU-RIS game files.
+
+    python applysheet.py --sheet sheet.xlsx --game "D:/Apps/monochrome wizard" --out patched
+        dry run: checks every row, prints what would change, writes nothing
+    python applysheet.py ... --apply
+        writes the patched files into --out (never into the game folder)
+
+Only rows with a vi_text are used. Each is matched back to its place in the game by
+script + line number (story), key (names, titles, dialogs) or order (glossary), and the
+sheet's jp_text must still equal the game's current text, so a sheet made from another
+version of the game cannot be applied by mistake ("stale" rows are skipped).
+
+Files written to --out (same folder layout as the game, only files that changed):
+    <data>/pac/scenario.ypf   story lines, choices, name-entry window texts
+    <data>/pac/ysbin.ypf      compiled definitions: speaker names, glossary, ending and
+                              scene titles, confirm dialogs, weekdays, quit dialog
+    bonus stories and the readme, as UTF-8 text files
+Copy them over the game (keep a backup of the originals) to install.
+
+The game reads story text as Shift-JIS (cp932), which cannot hold Vietnamese letters with
+diacritics. --map FILE substitutes characters (see --suggest-map); a font in which those
+code points draw the real letters is a separate step. Plain ASCII needs no map.
+"""
+import argparse
+import collections
+import csv
+import json
+import os
+import re
+import sys
+import unicodedata
+
+from openpyxl import load_workbook
+
+import ypf
+import ysheet
+import ystb
+from ysheet import clean, inner, split_call
+
+FIXES = str.maketrans({'\u2013': '-', '\u2014': '\u2015', '\u00a0': ' ', '\u200b': None})
+BAD_TITLE = re.compile(r'[",()\[\]]')
+LEVEL2 = (0x989F, 0xEAA4)  # JIS X 0208 level-2 kanji, as Shift-JIS codes
+
+
+# ---------------------------------------------------------------- encoding
+class Encoder:
+    def __init__(self, charmap=None):
+        self.map = charmap or {}
+        self.bad = collections.Counter()   # characters cp932 cannot hold, over everything converted
+        self._ok = {}
+
+    def encodable(self, c):
+        ok = self._ok.get(c)
+        if ok is None:
+            try:
+                c.encode('cp932')
+                ok = True
+            except UnicodeEncodeError:
+                ok = False
+            self._ok[c] = ok
+        return ok
+
+    def convert(self, text):
+        """-> (text as the game can store it, sorted unencodable characters)."""
+        s = unicodedata.normalize('NFC', text).translate(FIXES)
+        if self.map:
+            s = ''.join(self.map.get(c, c) for c in s)
+        bad = sorted({c for c in s if not self.encodable(c)})
+        for c in s:
+            if not self.encodable(c):
+                self.bad[c] += 1
+        return s, bad
+
+
+def load_map(path):
+    with open(path, encoding='utf-8-sig') as f:
+        m = json.load(f)
+    if not isinstance(m, dict):
+        raise SystemExit('%s: the map must be a JSON object {"character": "replacement", ...}' % path)
+    for k, v in m.items():
+        if len(k) != 1 or len(v) != 1:
+            raise SystemExit('%s: "%s" -> "%s": both sides must be a single character' % (path, k, v))
+        try:
+            v.encode('cp932')
+        except UnicodeEncodeError:
+            raise SystemExit('%s: replacement "%s" is not a Shift-JIS character' % (path, v))
+    if len(set(m.values())) != len(m):
+        raise SystemExit('%s: two characters map to the same replacement' % path)
+    return m
+
+
+# ---------------------------------------------------------------- report
+class Report:
+    def __init__(self):
+        self.rows = []
+        self.count = collections.Counter()
+
+    def add(self, status, tab, ref, category, msg=''):
+        self.count[status] += 1
+        if status != 'applied':
+            self.rows.append((status, tab, ref, category, msg))
+
+    def write(self, path):
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        with open(path, 'w', newline='', encoding='utf-8-sig') as f:
+            w = csv.writer(f)
+            w.writerow(['status', 'tab', 'row_or_line', 'category', 'message'])
+            w.writerows(self.rows)
+
+
+# ---------------------------------------------------------------- sheet
+def read_sheet(path):
+    wb = load_workbook(path, read_only=True, data_only=True)
+    tabs = {}
+    for ws in wb.worksheets:
+        it = ws.iter_rows(values_only=True)
+        header = next(it, None)
+        if not header:
+            continue
+        cols = {str(h).strip(): i for i, h in enumerate(header) if h is not None}
+        tabs[ws.title] = (cols, list(enumerate(it, 2)))
+    wb.close()
+    return tabs
+
+
+def cell(row, cols, name):
+    i = cols.get(name)
+    v = row[i] if i is not None and i < len(row) else None
+    if v is None:
+        return ''
+    return v if isinstance(v, str) else str(v)
+
+
+def to_int(s):
+    try:
+        return int(float(s))
+    except ValueError:
+        return 0
+
+
+def vi_value(row, cols, name, nl_code):
+    """The translator's text of a cell, or '' (blank) / None (has a line break and no
+    --newline code was given)."""
+    v = cell(row, cols, name).strip(' \t\r\n')
+    if not v:
+        return ''
+    if '\n' in v or '\r' in v:
+        if nl_code is None:
+            return None
+        v = re.sub(r'\r\n|\r|\n', lambda m: nl_code, v)
+    return v
+
+
+# ---------------------------------------------------------------- compiled scripts
+class Ybn:
+    def __init__(self, game):
+        self.arc = game.archive('ysbin')
+        self.raw = {e.name: self.arc.read(e) for e in self.arc.entries}
+        self.key = ystb.find_key(self.raw.values())
+        self.Y = {n: ystb.Ystb(d, self.key) for n, d in self.raw.items() if d[:4] == b'YSTB'}
+        self.calls = {n: y.calls() for n, y in self.Y.items()}
+        self.strs = {n: y.strings() for n, y in self.Y.items()}
+        self.expect = {}
+
+    def string(self, script, ai):
+        return self.Y[script].string(ai)
+
+    def set(self, script, ai, text):
+        """Replace a string; returns an error message or ''."""
+        y = self.Y[script]
+        old = y.new.get(ai)
+        try:
+            y.set_string(ai, text)
+        except (ystb.YstbError, UnicodeEncodeError) as ex:
+            return str(ex)
+        for j in y.shared(ai):
+            if j in y.new and y.new[j] != y.new[ai]:
+                if old is None:
+                    del y.new[ai]
+                else:
+                    y.new[ai] = old
+                return 'shares its bytes with another string that was given a different text'
+        self.expect[(script, ai)] = text
+        return ''
+
+    def runs(self, texts, max_gap):
+        """[(script, [argument index per text])]: the strings `texts`, in this order, close
+        together (at most max_gap arguments apart) in a compiled script."""
+        out = []
+        for name, S in self.strs.items():
+            i = 0
+            while i < len(S):
+                if S[i][1] == texts[0]:
+                    run, j, ok = [S[i][0]], i, True
+                    for t in texts[1:]:
+                        k = j + 1
+                        while k < len(S) and S[k][0] - run[-1] <= max_gap and S[k][1] != t:
+                            k += 1
+                        if k < len(S) and S[k][0] - run[-1] <= max_gap and S[k][1] == t:
+                            run.append(S[k][0])
+                            j = k
+                        else:
+                            ok = False
+                            break
+                    if ok:
+                        out.append((name, run))
+                        i = j + 1
+                        continue
+                i += 1
+        return out
+
+    def changed(self):
+        return {n: y.to_bytes() for n, y in self.Y.items() if y.new}
+
+
+def apply_names(ybn, tabs, enc, rep, nl, speaker_vi):
+    if 'Names' not in tabs:
+        return
+    cols, rows = tabs['Names']
+    targets = {}
+    for sc, calls in ybn.calls.items():
+        for name, params in calls:
+            if name.lower() == 'es.char.name' and 33 in params and 34 in params:
+                key, disp = ybn.string(sc, params[33]), ybn.string(sc, params[34])
+                if key is not None and disp is not None:
+                    targets[key] = (sc, params[34], disp)
+    for rown, row in rows:
+        spk, win = cell(row, cols, 'speaker_jp'), cell(row, cols, 'name_window_jp')
+        vi = vi_value(row, cols, 'name_vi', nl)
+        fallback = False
+        if vi == '' and len(speaker_vi.get(spk, ())) == 1:
+            vi, fallback = next(iter(speaker_vi[spk])), True
+        if not vi:
+            if vi is None:
+                rep.add('problem', 'Names', rown, 'name', 'contains a line break')
+            continue
+        if cell(row, cols, 'note').startswith('replaced in game'):
+            rep.add('ignored', 'Names', rown, 'name', '%s is typed by the player in game; "%s" is not used' % (spk, vi))
+            continue
+        t = targets.get(spk)
+        if t is None:
+            rep.add('stale', 'Names', rown, 'name', 'no speaker "%s" in the compiled name definitions' % spk)
+            continue
+        if t[2] != win:
+            rep.add('stale', 'Names', rown, 'name', 'name window text is "%s" in the game, "%s" in the sheet' % (t[2], win))
+            continue
+        text, bad = enc.convert(vi)
+        if bad:
+            rep.add('problem', 'Names', rown, 'name', 'characters Shift-JIS cannot hold: ' + ' '.join(bad))
+            continue
+        err = ybn.set(t[0], t[1], text)
+        if err:
+            rep.add('problem', 'Names', rown, 'name', err)
+        else:
+            rep.add('applied', 'Names', rown, 'name', 'from speaker_vi' if fallback else '')
+
+
+def apply_glossary(ybn, tabs, enc, rep, nl):
+    """-> {glossary title in the scripts: new title} for \\TIPS.SET references."""
+    renames = {}
+    if 'Glossary' not in tabs:
+        return renames
+    cols, rows = tabs['Glossary']
+    tx, df = [], []
+    for sc, calls in ybn.calls.items():
+        for name, params in calls:
+            n = name.lower()
+            if n == 'es.tips.tx.def.set' and 33 in params:
+                tx.append((sc, params[33]))
+            elif n == 'es.tips.def.set' and 33 in params:
+                df.append((sc, params[33]))
+    titles = [ybn.string(sc, ai) for sc, ai in df]
+    new_titles = list(titles)
+    todo = []
+    for rown, row in rows:
+        no = to_int(cell(row, cols, 'entry')) - 1
+        t_vi = vi_value(row, cols, 'title_vi', nl)
+        x_vi = vi_value(row, cols, 'text_vi', nl)
+        if t_vi is None or x_vi is None:
+            rep.add('problem', 'Glossary', rown, 'glossary', 'contains a line break')
+            continue
+        if not (t_vi or x_vi):
+            continue
+        if not 0 <= no < len(tx) or len(tx) != len(df):
+            rep.add('stale', 'Glossary', rown, 'glossary', 'no entry %d in the compiled glossary' % (no + 1))
+            continue
+        if titles[no] != cell(row, cols, 'title_jp') or ybn.string(*tx[no]).replace('\u221d', '\\N') != cell(row, cols, 'text_jp'):
+            rep.add('stale', 'Glossary', rown, 'glossary', 'entry %d differs from the game' % (no + 1))
+            continue
+        todo.append((rown, no, t_vi, x_vi))
+    for rown, no, t_vi, x_vi in todo:
+        if t_vi:
+            text, bad = enc.convert(t_vi)
+            if bad or BAD_TITLE.search(text):
+                rep.add('problem', 'Glossary', rown, 'title', ('characters Shift-JIS cannot hold: ' + ' '.join(bad)) if bad
+                        else 'a title cannot contain quotes, commas or brackets (it is a key in the scripts)')
+                continue
+            new_titles[no] = text
+    for rown, no, t_vi, x_vi in todo:
+        if t_vi and new_titles[no] != titles[no]:
+            if new_titles.count(new_titles[no]) > 1:
+                rep.add('problem', 'Glossary', rown, 'title', 'the same title is used by two entries')
+                new_titles[no] = titles[no]
+            else:
+                err = ybn.set(df[no][0], df[no][1], new_titles[no])
+                if err:
+                    rep.add('problem', 'Glossary', rown, 'title', err)
+                    new_titles[no] = titles[no]
+                else:
+                    renames[titles[no]] = new_titles[no]
+                    rep.add('applied', 'Glossary', rown, 'title')
+        if x_vi:
+            text, bad = enc.convert(x_vi)
+            if bad:
+                rep.add('problem', 'Glossary', rown, 'text', 'characters Shift-JIS cannot hold: ' + ' '.join(bad))
+                continue
+            err = ybn.set(tx[no][0], tx[no][1], text.replace('\\N', '\u221d'))
+            if err:
+                rep.add('problem', 'Glossary', rown, 'text', err)
+            else:
+                rep.add('applied', 'Glossary', rown, 'text')
+    return renames
+
+
+def apply_system(ybn, tabs, enc, rep, nl):
+    if 'System' not in tabs:
+        return
+    cols, rows = tabs['System']
+    items = []
+    for rown, row in rows:
+        vi = vi_value(row, cols, 'vi_text', nl)
+        items.append({'rown': rown, 'cat': cell(row, cols, 'category'), 'key': cell(row, cols, 'key'),
+                      'ln': cell(row, cols, 'line_no'), 'jp': cell(row, cols, 'jp_text'), 'vi': vi,
+                      'note': cell(row, cols, 'note')})
+    # label -> position of the title in the compiled lists
+    fam = {'endmode': {}, 'rpmode': {}}
+    for sc, calls in ybn.calls.items():
+        cur = {}
+        for name, params in calls:
+            m = re.match(r'es\.(endmode|rpmode)\.(label|name)\.set$', name.lower())
+            if not m or 33 not in params:
+                continue
+            if m.group(2) == 'label':
+                cur[m.group(1)] = ybn.string(sc, params[33])
+            else:
+                fam[m.group(1)][cur.get(m.group(1))] = (sc, params[33])
+
+    def put(it, positions):
+        text, bad = enc.convert(it['vi'])
+        if bad:
+            rep.add('problem', 'System', it['rown'], it['cat'], 'characters Shift-JIS cannot hold: ' + ' '.join(bad))
+            return
+        done = 0
+        for sc, ai in positions:
+            err = ybn.set(sc, ai, text)
+            if err:
+                rep.add('problem', 'System', it['rown'], it['cat'], err)
+                return
+            done += 1
+        rep.add('applied', 'System', it['rown'], it['cat'], '%d place(s)' % done if done > 1 else '')
+
+    ending_vi = {}
+    for it in items:
+        if it['vi'] is None:
+            rep.add('problem', 'System', it['rown'], it['cat'], 'contains a line break')
+            continue
+        if it['cat'] == 'ending_title' and it['vi']:
+            ending_vi[it['key']] = it['vi']
+    for it in items:
+        if not it['vi'] or it['cat'] in ('confirm_message', 'weekday', 'exit_dialog'):
+            continue
+        f = {'ending_title': 'endmode', 'scene_title': 'rpmode'}.get(it['cat'])
+        if f is None:
+            rep.add('ignored', 'System', it['rown'], it['cat'], 'unknown category')
+            continue
+        pos = fam[f].get(it['key'])
+        if pos is None:
+            rep.add('stale', 'System', it['rown'], it['cat'], 'no entry "%s" in the compiled lists' % it['key'])
+        elif ybn.string(*pos) != it['jp']:
+            rep.add('stale', 'System', it['rown'], it['cat'], 'title differs from the game')
+        else:
+            m = re.match(r'same title as ending (\S+)', it['note'])
+            if m and ending_vi.get(m.group(1), it['vi']) != it['vi']:
+                rep.add('warning', 'System', it['rown'], it['cat'], 'differs from the ending title %s (the note asks for the same)' % m.group(1))
+            put(it, [pos])
+    # sequences: confirm dialogs, weekdays, the quit dialog
+    for cat, gap in (('confirm_message', 12), ('weekday', 12)):
+        group = [it for it in items if it['cat'] == cat]
+        if not any(it['vi'] for it in group):
+            continue
+        runs = ybn.runs([it['jp'] for it in group], gap)
+        if not runs:
+            for it in group:
+                if it['vi']:
+                    rep.add('stale', 'System', it['rown'], cat, 'the %d %s strings are not in the compiled scripts in this order' % (len(group), cat))
+            continue
+        for k, it in enumerate(group):
+            if it['vi']:
+                put(it, [(sc, run[k]) for sc, run in runs])
+    quit_rows = [it for it in items if it['cat'] == 'exit_dialog']
+    for a in range(0, len(quit_rows) - 1, 2):
+        pair = quit_rows[a:a + 2]
+        if not any(it['vi'] for it in pair):
+            continue
+        runs = ybn.runs([it['jp'] for it in pair], 3)
+        if not runs:
+            for it in pair:
+                if it['vi']:
+                    rep.add('stale', 'System', it['rown'], 'exit_dialog', 'the quit dialog texts are not in the compiled scripts')
+            continue
+        for k, it in enumerate(pair):
+            if it['vi']:
+                put(it, [(sc, run[k]) for sc, run in runs])
+
+
+# ---------------------------------------------------------------- story scripts
+def check_codes(jp, vi):
+    a, b = collections.Counter(ysheet.CODE.findall(jp)), collections.Counter(ysheet.CODE.findall(vi))
+    if a != b:
+        return 'inline codes differ: game %s, translation %s' % (' '.join(sorted(a.elements())) or '-', ' '.join(sorted(b.elements())) or '-')
+    return ''
+
+
+def apply_story(game, tabs, enc, rep, nl, tips_renames):
+    """-> ({entry name: new bytes}, {path: {line_no: [(start, end, text)]}}, expectations)."""
+    names_sorted = sorted(ysheet.load_names(game), key=len, reverse=True)
+    scripts = {scr: (path, text) for scr, path, text in game.story_scripts()}
+    edits = {path: collections.defaultdict(list) for path, _ in scripts.values()}
+    expect = []           # (path, line_no, category, text, k)
+    input_defaults = {}   # variable -> (old, new)
+    speaker_vi = collections.defaultdict(set)
+    for tab, (cols, rows) in tabs.items():
+        if tab not in scripts or 'jp_text' not in cols:
+            continue
+        for rown, row in rows:
+            v = cell(row, cols, 'speaker_vi').strip()
+            if v and cell(row, cols, 'speaker_jp'):
+                speaker_vi[cell(row, cols, 'speaker_jp')].add(v)
+    for tab, (cols, rows) in tabs.items():
+        if tab not in scripts or 'jp_text' not in cols or 'vi_text' not in cols:
+            continue
+        path, text = scripts[tab]
+        lines = text.split('\n')
+        units, _ = ysheet.parse_story(text, names_sorted)
+        by = collections.defaultdict(list)
+        for u in units:
+            by[(u.line_no, u.category)].append(u)
+        seen = collections.Counter()
+        for rown, row in rows:
+            cat, ln = cell(row, cols, 'category'), to_int(cell(row, cols, 'line_no'))
+            k = seen[(ln, cat)]
+            seen[(ln, cat)] += 1
+            vi = vi_value(row, cols, 'vi_text', nl)
+            if vi == '':
+                continue
+            ref = '%s:%d' % (tab, ln)
+            if vi is None:
+                rep.add('problem', tab, ln, cat, 'contains a line break (use \\r for an in-game line break, or pass --newline)')
+                continue
+            cands = by.get((ln, cat), [])
+            u = cands[k] if k < len(cands) else None
+            if u is None:
+                rep.add('stale', tab, ln, cat, 'no such line in the game script')
+                continue
+            if clean(u.jp) != clean(cell(row, cols, 'jp_text')):
+                rep.add('stale', tab, ln, cat, 'the game line differs from jp_text')
+                continue
+            new, bad = enc.convert(vi)
+            if bad:
+                rep.add('problem', tab, ln, cat, 'characters Shift-JIS cannot hold: ' + ' '.join(bad))
+                continue
+            line = lines[ln - 1].rstrip('\r')
+            a, b = u.span
+            quoted = u.category in ('choice',) or u.category.startswith('input')
+            if quoted:
+                is_q = a > 0 and line[a - 1] == '"' and line[b:b + 1] == '"'
+                if '"' in new or (not is_q and re.search(r'[,()\[\]]', new)):
+                    rep.add('problem', tab, ln, cat, 'a quote%s would break the script line' % ('' if is_q else ', comma or bracket'))
+                    continue
+            elif u.category == 'narration':
+                head = new.lstrip(' \t')
+                if head.startswith(('\\', '//', '/*', '#')):
+                    rep.add('problem', tab, ln, cat, 'a text line cannot start with \\, //, /* or #')
+                    continue
+            msg = check_codes(u.jp, new) if u.category in ('dialogue', 'thought', 'narration') else ''
+            if u.bracket and new.endswith(ysheet.CLOSE[u.bracket]):
+                msg = (msg + '; ' if msg else '') + 'ends with the closing bracket (it is added automatically)'
+            edits[path][ln].append((a, b, new))
+            expect.append((path, ln, cat, new, k))
+            if u.category == 'input_default':
+                input_defaults[u.var] = (u.jp, new)
+            rep.add('applied', tab, ln, cat)
+            if msg:
+                rep.add('warning', tab, ln, cat, msg)
+    # references that must follow a translated glossary title / name-entry default
+    refs = collections.Counter()
+    for scr, (path, text) in scripts.items():
+        for ln, raw in enumerate(text.split('\n'), 1):
+            if 'TIPS.SET' not in raw and 'GO.SG.IF' not in raw:
+                continue
+            s = raw.rstrip('\r')
+            cmd, spans = split_call(s)
+            if cmd == 'TIPS.SET' and spans and tips_renames:
+                a, b, _ = inner(s, spans[0])
+                if s[a:b] in tips_renames:
+                    edits[path][ln].append((a, b, tips_renames[s[a:b]]))
+                    refs['TIPS.SET'] += 1
+            elif cmd == 'GO.SG.IF' and len(spans) >= 3 and input_defaults:
+                var = s[spans[0][0]:spans[0][1]].strip()
+                a, b, _ = inner(s, spans[2])
+                if var in input_defaults and s[a:b] == input_defaults[var][0]:
+                    edits[path][ln].append((a, b, input_defaults[var][1]))
+                    refs['GO.SG.IF'] += 1
+    return scripts, edits, expect, speaker_vi, refs
+
+
+def build_story(game, scripts, edits, rep):
+    """-> {entry name: new bytes} (only scripts with edits)."""
+    out, arc = {}, game.archive('scenario')
+    for scr, (path, text) in scripts.items():
+        per = edits[path]
+        if not per:
+            continue
+        entry = next(e for e in arc.entries if e.name.replace('\\', '/') == path)
+        if text.encode('cp932') != arc.read(entry):
+            rep.add('problem', scr, '', 'file', 'the script does not survive a decode/encode round trip; left unchanged')
+            continue
+        lines = text.split('\n')
+        for ln, lst in per.items():
+            core = lines[ln - 1].rstrip('\r')
+            tail = lines[ln - 1][len(core):]
+            prev = len(core) + 1
+            for a, b, new in sorted(lst, reverse=True):
+                if b > prev:
+                    rep.add('problem', scr, ln, 'file', 'two edits overlap on this line')
+                    break
+                core = core[:a] + new + core[b:]
+                prev = a
+            lines[ln - 1] = core + tail
+        out[path] = '\n'.join(lines)
+    return out
+
+
+# ---------------------------------------------------------------- bonus stories and readme
+def apply_textfiles(game, tabs, enc, rep):
+    """-> {path: bytes}."""
+    out = {}
+    files = [(tab, p, 'utf-8-sig', ysheet.bonus_line) for tab, p in game.bonus]
+    files += [(ysheet.MANUAL_TAB, p, 'cp932', ysheet.manual_line) for p in game.manual[:1]]
+    for tab, p, encoding, extract in files:
+        if tab not in tabs:
+            continue
+        cols, rows = tabs[tab]
+        lines, nl, bom = ysheet.read_text_file(p, encoding)
+        n = 0
+        for rown, row in rows:
+            vi = vi_value(row, cols, 'vi_text', '\n')
+            if not vi:
+                continue
+            ln = to_int(cell(row, cols, 'line_no'))
+            cur = extract(lines[ln - 1]) if 0 < ln <= len(lines) else None
+            if cur is None or clean(cur) != clean(cell(row, cols, 'jp_text')):
+                rep.add('stale', tab, ln, 'text', 'the game file differs from jp_text')
+                continue
+            vi = unicodedata.normalize('NFC', vi).translate(FIXES)
+            lines[ln - 1] = vi.replace('\n', nl) + ('\r' if lines[ln - 1].endswith('\r') else '')
+            n += 1
+            rep.add('applied', tab, ln, 'text')
+        if n:
+            text = '\n'.join(lines)
+            data = None
+            if encoding == 'cp932':
+                try:
+                    data = text.encode('cp932')
+                except UnicodeEncodeError:
+                    rep.add('warning', tab, '', 'file', 'the readme has characters Shift-JIS cannot hold; written as UTF-8')
+            if data is None:
+                data = (b'\xef\xbb\xbf' if bom or encoding == 'cp932' else b'') + text.encode('utf-8')
+            out[p] = data
+    return out
+
+
+# ---------------------------------------------------------------- unused kanji for --suggest-map
+def game_chars(game, ybn):
+    used = set()
+    for _, _, text in game.story_scripts():
+        used.update(text)
+    for S in ybn.strs.values():
+        for _, s in S:
+            used.update(s)
+    return used
+
+
+def spare_kanji(used):
+    """Level-2 kanji that appear nowhere in the game's text, in Shift-JIS order."""
+    out = []
+    for lead in range(LEVEL2[0] >> 8, (LEVEL2[1] >> 8) + 1):
+        for trail in range(0x40, 0xFD):
+            code = lead << 8 | trail
+            if trail == 0x7F or not LEVEL2[0] <= code <= LEVEL2[1]:
+                continue
+            try:
+                c = bytes([lead, trail]).decode('cp932')
+            except UnicodeDecodeError:
+                continue
+            if len(c) == 1 and '\u4e00' <= c <= '\u9fff' and c not in used:
+                out.append(c)
+    return out
+
+
+# ---------------------------------------------------------------- main
+def verify(game, out, wrote, scenario_text, ybn_new, ybn, expect, names_sorted, rep):
+    """Re-open the written archives and check they hold exactly what was planned:
+    untouched files byte for byte, patched scripts parsed again and compared."""
+    bad = 0
+
+    def fail(tab, ref, msg):
+        nonlocal bad
+        bad += 1
+        rep.add('problem', tab, ref, 'verify', msg)
+
+    for kind, rel in wrote:
+        arc, src = ypf.Ypf(os.path.join(out, rel)), game.archive(kind)
+        if [e.name for e in arc.entries] != [e.name for e in src.entries]:
+            fail(kind, '', 'the file list changed')
+            continue
+        for e in arc.entries:
+            got, norm = arc.read(e), e.name.replace('\\', '/')
+            if kind == 'scenario' and norm in scenario_text:
+                if got != scenario_text[norm].encode('cp932'):
+                    fail(norm, '', 'written script differs from the plan')
+                    continue
+                units, _ = ysheet.parse_story(got.decode('cp932'), names_sorted)
+                by = collections.defaultdict(list)
+                for u in units:
+                    by[(u.line_no, u.category)].append(u)
+                for path, ln, cat, new, k in expect:
+                    if path == norm and ysheet.HAS_TEXT.search(new):
+                        cands = by.get((ln, cat), [])
+                        if k >= len(cands) or cands[k].jp != new:
+                            fail(norm, ln, 'the line does not read back as the translation')
+            elif kind == 'ysbin' and e.name in ybn_new:
+                if got != ybn_new[e.name]:
+                    fail(e.name, '', 'written script differs from the plan')
+                    continue
+                z = ystb.Ystb(got, ybn.key)
+                o = ybn.Y[e.name]
+                changed = {ai for (sc, ai) in ybn.expect if sc == e.name}
+                for (sc, ai), text in ybn.expect.items():
+                    if sc == e.name and z.string(ai) != text:
+                        fail(e.name, ai, 'written string differs from the plan')
+                if len(z.args) != len(o.args) or z.insts != o.insts:
+                    fail(e.name, '', 'script structure changed')
+                for i in range(len(o.args)):
+                    if i not in changed and o.string(i) != z.string(i) and not any(j in changed for j in o.shared(i)):
+                        fail(e.name, i, 'an untouched string changed')
+                        break
+            elif got != src.read(src.by_name[e.name]):
+                fail(e.name, '', 'an untouched file changed')
+    return bad
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description='Apply a filled translation sheet to a YU-RIS game (writes a patch folder).')
+    ap.add_argument('--sheet', required=True, help='the filled .xlsx sheet')
+    ap.add_argument('--game', required=True, help='game folder (never modified)')
+    ap.add_argument('--out', help='folder for the patched files (required with --apply)')
+    ap.add_argument('--apply', action='store_true', help='write the files (default is a dry run)')
+    ap.add_argument('--map', help='JSON {"char": "replacement"} for characters Shift-JIS cannot hold')
+    ap.add_argument('--suggest-map', metavar='FILE', help='write a suggested map for the unencodable characters of the sheet, then stop')
+    ap.add_argument('--report', help='CSV of skipped rows and warnings (default: <out>/applysheet_report.csv with --apply)')
+    ap.add_argument('--newline', metavar='CODE', help='what a line break typed inside a vi_text cell becomes, e.g. "\\r"')
+    ap.add_argument('--strict', action='store_true', help='write nothing unless every filled row can be applied')
+    a = ap.parse_args(argv)
+    if hasattr(sys.stdout, 'reconfigure'):
+        sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+    if a.apply and not a.out:
+        ap.error('--apply needs --out')
+    game = ysheet.Game(a.game)
+    if a.out and os.path.realpath(a.out) == os.path.realpath(game.root):
+        raise SystemExit('--out must not be the game folder: the patch is written beside it, never over it')
+    enc = Encoder(load_map(a.map) if a.map else None)
+    nl = a.newline
+    rep = Report()
+    tabs = read_sheet(a.sheet)
+    ybn = Ybn(game)
+
+    tips = apply_glossary(ybn, tabs, enc, rep, nl)
+    scripts, edits, expect, speaker_vi, refs = apply_story(game, tabs, enc, rep, nl, tips)
+    apply_names(ybn, tabs, enc, rep, nl, speaker_vi)
+    apply_system(ybn, tabs, enc, rep, nl)
+    texts = apply_textfiles(game, tabs, enc, rep)
+
+    if a.suggest_map:
+        used = game_chars(game, ybn)
+        spare = spare_kanji(used)
+        bad = [c for c, _ in sorted(enc.bad.items(), key=lambda kv: (-kv[1], kv[0])) if c not in enc.map]
+        if len(bad) > len(spare):
+            raise SystemExit('%d characters to map, only %d unused kanji available' % (len(bad), len(spare)))
+        with open(a.suggest_map, 'w', encoding='utf-8') as f:
+            json.dump(dict(zip(bad, spare)), f, ensure_ascii=False, indent=1)
+        print('%d characters need a replacement; suggestions (unused kanji) written to %s' % (len(bad), a.suggest_map))
+        return 0
+    if enc.map:
+        used = game_chars(game, ybn)
+        clash = sorted(v for v in enc.map.values() if v in used)
+        if clash:
+            rep.add('warning', '', '', 'map', 'replacement kanji also used by the game text, those places would change too: ' + ' '.join(clash))
+
+    scenario_text = build_story(game, scripts, edits, rep)
+    ybn_new = ybn.changed()
+
+    # ---- summary
+    c = rep.count
+    print('rows applied: %d (%d with a warning)   skipped: stale %d, problem %d   ignored: %d' % (
+        c['applied'], c['warning'], c['stale'], c['problem'], c['ignored']))
+    print('would change: %d story script(s), %d compiled script(s), %d text file(s)' % (len(scenario_text), len(ybn_new), len(texts)))
+    if refs:
+        print('references rewritten: ' + ', '.join('%s x%d' % kv for kv in sorted(refs.items())))
+    for status, tab, ref, cat, msg in [r for r in rep.rows if r[0] in ('problem', 'stale')][:15]:
+        print('  %s  %s %s [%s] %s' % (status, tab, ref, cat, msg))
+    if c['problem'] + c['stale'] > 15:
+        print('  ... %d more in the report' % (c['problem'] + c['stale'] - 15))
+    if a.strict and c['problem'] + c['stale']:
+        if a.report:
+            rep.write(a.report)
+        print('--strict: nothing written')
+        return 1
+    if not (scenario_text or ybn_new or texts):
+        if a.report:
+            rep.write(a.report)
+        print('nothing to apply: no filled vi_text row could be used')
+        return 0
+    if not a.apply:
+        if a.report:
+            rep.write(a.report)
+        print('dry run: nothing written (add --apply --out <folder> to write the patch)')
+        return 0
+
+    # ---- write
+    wrote = []   # (archive name or 'text', path relative to the game folder)
+    out = os.path.abspath(a.out)
+    for kind, src, repl in (
+            ('scenario', game.archive('scenario'), {e.name: scenario_text[e.name.replace('\\', '/')].encode('cp932')
+                                                    for e in game.archive('scenario').entries
+                                                    if e.name.replace('\\', '/') in scenario_text}),
+            ('ysbin', ybn.arc, ybn_new)):
+        if repl:
+            dst = os.path.join(out, game.rel(src.path))
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            src.write(dst, repl)
+            wrote.append((kind, game.rel(src.path)))
+    for p, data in texts.items():
+        dst = os.path.join(out, game.rel(p))
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        with open(dst, 'wb') as f:
+            f.write(data)
+        wrote.append(('text', game.rel(p)))
+    bad = verify(game, out, [w for w in wrote if w[0] != 'text'], scenario_text, ybn_new, ybn, expect,
+                 sorted(ysheet.load_names(game), key=len, reverse=True), rep)
+    report = a.report or os.path.join(out, 'applysheet_report.csv')
+    rep.write(report)
+    print('wrote %d file(s) under %s' % (len(wrote), out))
+    for _, rel in wrote:
+        print('   ' + rel)
+    print('report: %s' % report)
+    if bad:
+        print('VERIFY FAILED for %d item(s); do not install' % bad)
+        return 1
+    print('verified: every written archive re-opens and holds exactly the planned text')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
