@@ -969,6 +969,8 @@ def main(argv=None):
         c['applied'], c['warning'], c['stale'], c['problem'], c['ignored']))
     if wrapper:
         print('line breaks inserted between words: %d' % wrapper.breaks)
+        print('texts that lost a typed break which only copied a Japanese wrap (it followed a stretch of more than one row): %d' %
+              wrapper.reflowed)
         if wrapper.max_lines:
             print('texts that took more than %d rows: typed breaks dropped in %d, still too long in %d (see the report)' % (
                 wrapper.max_lines, wrapper.flattened, wrapper.overlong))

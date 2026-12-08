@@ -169,7 +169,7 @@ width; this is the same thing for YU-RIS, in three parts. Use the same font name
 it **must start with `VN`** (the exe patch only touches text drawn in such a face):
 
 ```powershell
-python buildfont.py --map map.json --game patch --name "VN Mincho P" --latin Newsreader_14pt-Regular.ttf --japanese SourceHanSerifCN-Regular.otf --proportional --scale 1.05 --bracket-quotes --latin-ellipsis --latin-quotes --latin-marks --choice-marker 侖 --out patch/ゲームデータ/VNMinchoP.ttf
+python buildfont.py --map map.json --game patch --name "VN Mincho P" --latin Newsreader_14pt-Regular.ttf --japanese SourceHanSerifCN-Regular.otf --proportional --scale 1.05 --bracket-quotes --latin-ellipsis --latin-quotes --latin-marks --latin-symbols --choice-marker 侖 --out patch/ゲームデータ/VNMinchoP.ttf
 python applysheet.py --sheet S.xlsx --game G --out patch --map map.json --font "VN Mincho P" --wrap widths.json --apply
 python exepatch.py --exe G/ゲームデータ/MonochromeWizard.exe --widths widths.json --out patch/ゲームデータ/MonochromeWizard.exe --font-file VNMinchoP.ttf
 ```
@@ -210,9 +210,13 @@ new font.)
   letters and `.`, so a space stand-in is put after `\r` when the next word starts with one (the patch gives
   it no width); narration does that, quoted text uses the marker instead.
   Names filled in by the game (`\TXSG(101)`) are counted as 88 px. `--wrap-grid-px` / `--wrap-prop-px`
-  change the limits. A break the translator typed (`\r`) is kept, unless the text would then take more than
-  3 rows: the game shows 3 rows of one text and the BackLog cuts the fourth off. Such a text has its typed
-  breaks dropped (the words flow, a row ends only at the frame) when that saves rows (`--wrap-max-lines N`,
+  change the limits. A break the translator typed (`\r`) is kept when it ends a stretch of one row, which is
+  the translator's own row. One that follows a stretch which already takes more than one row is dropped
+  (`flow()`): it is the Japanese script's own hand wrap copied over (`敷い\rて――`), and next to a Vietnamese
+  stretch that wraps by itself it leaves a short ragged row in the middle of the paragraph (`Tôi sẽ trải /
+  thứ gì đó / dưới sàn rồi――`); the words flow on instead (175 texts in the current sheet). Typed breaks are
+  also dropped when the text would take more than 3 rows (the game shows 3 rows of one text and the BackLog
+  cuts the fourth off): its words flow and a row ends only at the frame, when that saves rows (`--wrap-max-lines N`,
   0 = never); a text that still takes more than N rows is listed in the report ("takes 4 rows") for the
   translator to shorten.
 - **Names next to each other.** Japanese writes a family name and a given name together, and the game fills
@@ -240,8 +244,8 @@ font: three dots at mid-height filling a whole cell (`má···`). With `--latin
 draws it: the dots on the baseline with the font's own spacing. With `--proportional` it also gets a width
 in `widths.json` (about 16 px instead of a cell), so unlike the quotes this changes the widths: run
 `applysheet.py --wrap` and `exepatch.py` again with the new `widths.json` (the line breaks depend on it;
-the exe's table holds up to 255 widths, 216 are used with the quotes and marks below). The other Japanese
-punctuation the translation still uses (`― ・ 。 ～`) is drawn by the Japanese font as before.
+the exe's table holds up to 255 widths, 231 are used with the quotes, marks and symbols below). The other
+Japanese punctuation the translation still uses (`。 ～ ♪`) is drawn by the Japanese font as before.
 
 ### The curly quotes: `buildfont.py --latin-quotes`
 
@@ -262,6 +266,26 @@ the Japanese font draws them, each in a full 23 px cell: `" !  ?  "`. With `--la
 them as its own `!` and `?` (with `--proportional` also with their own widths, about 6.8 and 11.4 px at the 23 px
 size), so the line reads `"!?"`. Like the quotes it changes `widths.json`; the scripts themselves do not change
 (no sheet line is involved), so only the font and the exe need rebuilding.
+
+### The thought brackets, the dash and the rest: `buildfont.py --latin-symbols`
+
+What the translation still shows in the Japanese font after the options above, all Shift-JIS double-byte
+characters drawn in a full 23 px cell: `（ ）` around the thoughts (1239 lines), the dash `―` (U+2015, 1137 times,
+nearly always as `――`), `・` (9), `≪ ≫` (1 line) and the full-width digits `１ ２` (2 lines). `＆` and the digits also
+occur in speaker names such as `不良２＆不良３`, but those are only the key the engine looks the name up by (the name box
+draws the name from the name table), so nothing is drawn from them. With `--latin-symbols`:
+
+- `（ ）` become the Latin `( )` but keep the full cell, with no entry in `widths.json`, exactly like `「 」` with
+  `--bracket-quotes`: the opening one flush right and the closing one flush left, so a thought line keeps its
+  place and its continuation lines (the engine indents them by one cell) hang under the first letter. Giving them
+  their own width would put the first line's text left of the continuation lines.
+- `― ・ ≪ ≫ ＆ ０-９` become the Latin em dash, `·`, `« »`, `&` and `0-9` with their own widths (15 entries;
+  the dash is about 16.8 px instead of 23, so `applysheet.py --wrap` moves a few line breaks). The dash glyph is stretched to fill its advance, because the Latin em
+  dash has side bearings and `――` would otherwise show a gap.
+- `♪` is left to the Japanese font (the Latin font has no such glyph; 4 places).
+
+The font refuses the option if the Latin font lacks one of these glyphs. Rebuild the font and the exe, then
+apply the sheet again with `--wrap`.
 
 ### The marker: `buildfont.py --choice-marker KANJI`
 

@@ -784,7 +784,7 @@ class FontTests(unittest.TestCase):
         with open(mp, 'w', encoding='utf-8') as f:
             json.dump(mapping, f, ensure_ascii=False)
         d = dict(map=mp, latin=latin, japanese=jp, japanese_index=0, game=None, name='Test Face', scale=0.94, ascent=750,
-                 proportional=False, tracking=0, bracket_quotes=False, latin_ellipsis=False, latin_quotes=False, latin_marks=False, choice_marker=None,
+                 proportional=False, tracking=0, bracket_quotes=False, latin_ellipsis=False, latin_quotes=False, latin_marks=False, latin_symbols=False, choice_marker=None,
                  widths=os.path.join(tmp, 'out.widths.json'), out=os.path.join(tmp, 'out.ttf'))
         d.update(kw)
         return argparse.Namespace(**d)
@@ -981,6 +981,76 @@ class FontTests(unittest.TestCase):
             tiny_font(jp, 1000, {0x3042: (1000, (50, -100, 950, 850))})
             with self.assertRaises(SystemExit):
                 buildfont.build(self.args(tmp, latin, jp, {}, latin_marks=True))
+
+    def latin_symbols_fonts(self, tmp):
+        latin, jp = os.path.join(tmp, 'latin.ttf'), os.path.join(tmp, 'jp.ttf')
+        lat = {0x20: (250, (0, 0, 1, 1)), 0x28: (300, (80, -150, 230, 700)), 0x29: (300, (70, -150, 220, 700)),
+               0x2014: (600, (30, 250, 570, 290)), 0xB7: (250, (80, 250, 170, 340)), 0xAB: (500, (40, 100, 460, 500)),
+               0xBB: (500, (40, 100, 460, 500)), 0x26: (700, (40, 0, 660, 700))}
+        lat.update({0x30 + i: (500, (40, 0, 460, 700)) for i in range(10)})
+        full = (50, -100, 950, 850)
+        jps = {0x3042: (1000, full), 0xFF08: (1000, (600, -100, 900, 850)), 0xFF09: (1000, (100, -100, 400, 850)),
+               0x2015: (1000, (0, 300, 1000, 340)), 0x30FB: (1000, (450, 300, 550, 400)), 0x226A: (1000, full),
+               0x226B: (1000, full), 0xFF06: (1000, full)}
+        jps.update({0xFF10 + i: (1000, full) for i in range(10)})
+        tiny_font(latin, 1000, lat)
+        tiny_font(jp, 1000, jps)
+        return latin, jp
+
+    def test_latin_symbols_draw_the_thought_brackets_in_their_full_cells_and_the_rest_with_their_own_widths(self):
+        import json
+        from fontTools.ttLib import TTFont
+        with tempfile.TemporaryDirectory() as tmp:
+            latin, jp = self.latin_symbols_fonts(tmp)
+            a = self.args(tmp, latin, jp, {}, latin_symbols=True, proportional=True,
+                          widths=os.path.join(tmp, 's.widths.json'), out=os.path.join(tmp, 's.ttf'))
+            buildfont.build(a)
+            with TTFont(a.out) as f:
+                cm, hm, gl = f.getBestCmap(), f['hmtx'], f['glyf']
+                # （ ）: a full cell like 「 」, the opening one flush right and the closing one flush left, with the
+                # Latin shapes (0.94 * 80 .. 230 is 75 .. 216; the side bearing it keeps is 66)
+                self.assertEqual((hm[cm[0xFF08]][0], hm[cm[0xFF09]][0]), (1000, 1000))
+                self.assertAlmostEqual(gl[cm[0xFF08]].xMax, 934, delta=1)
+                self.assertAlmostEqual(gl[cm[0xFF09]].xMin, 66, delta=1)
+                self.assertEqual(gl[cm[0xFF08]].yMin, round(-150 * 0.94))        # the Latin bracket, not the Japanese one
+                # the dash, the digits ... : the Latin advance times 0.94
+                self.assertEqual((hm[cm[0x2015]][0], hm[cm[0xFF11]][0], hm[cm[0x30FB]][0]), (564, 470, 235))
+                # the dash runs edge to edge of its advance, so two of them (――) meet; the other glyphs keep their bearings
+                self.assertEqual((gl[cm[0x2015]].xMin, gl[cm[0x2015]].xMax), (0, 564))
+                self.assertGreater(gl[cm[0xFF11]].xMin, 0)
+            with open(a.widths, encoding='utf-8') as fh:
+                w = json.load(fh)['double']
+            self.assertEqual(w[str(0x815C)], 208)                      # ― : 564 / 1000 of the 23 px cell, in 1/16 px
+            self.assertEqual(w[str(0x8250)], 173)                      # １
+            for cp in (0x30FB, 0x226A, 0x226B, 0xFF06, 0xFF10):        # ・ ≪ ≫ ＆ ０
+                self.assertIn(str(int.from_bytes(chr(cp).encode('cp932'), 'big')), w)
+            # the brackets keep the engine's own full-cell step, so they have no width
+            self.assertNotIn(str(0x8169), w)
+            self.assertNotIn(str(0x816A), w)
+            # without the option the Japanese glyphs stay and no width is listed
+            b = self.args(tmp, latin, jp, {}, proportional=True, widths=os.path.join(tmp, 'n.widths.json'),
+                          out=os.path.join(tmp, 'n.ttf'))
+            buildfont.build(b)
+            with open(b.widths, encoding='utf-8') as fh:
+                w = json.load(fh)['double']
+            self.assertFalse({str(0x815C), str(0x8250), str(0x8145)} & set(w))
+            with TTFont(b.out) as f:
+                self.assertEqual(f['hmtx'][f.getBestCmap()[0x30FB]][0], 1000)
+            # fixed cell: everything is a full cell
+            c = self.args(tmp, latin, jp, {}, latin_symbols=True, out=os.path.join(tmp, 'f.ttf'))
+            buildfont.build(c)
+            with TTFont(c.out) as f:
+                cm, hm = f.getBestCmap(), f['hmtx']
+                self.assertEqual({hm[cm[cp]][0] for cp in (0xFF08, 0xFF09, 0x2015, 0xFF11)}, {1000})
+
+    def test_latin_symbols_need_their_glyphs_in_the_latin_font(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            latin, jp = os.path.join(tmp, 'latin.ttf'), os.path.join(tmp, 'jp.ttf')
+            tiny_font(latin, 1000, {0x61: (500, (50, 0, 450, 400)), 0x28: (300, (80, -150, 230, 700)),
+                                    0x29: (300, (70, -150, 220, 700))})           # no dash, digits ...
+            tiny_font(jp, 1000, {0x3042: (1000, (50, -100, 950, 850))})
+            with self.assertRaises(SystemExit):
+                buildfont.build(self.args(tmp, latin, jp, {}, latin_symbols=True))
 
     def test_choice_marker_is_a_blank_glyph_with_a_tiny_width_named_in_the_widths_file(self):
         import json
@@ -1212,6 +1282,38 @@ class LineWrapTests(unittest.TestCase):
         self.assertEqual(w.flattened, 1)
         # a break at the very start or end of a text is dropped without leaving a space
         self.assertEqual(w.unbreak('\\r' + mk + 'abcd' + '\\r' + mk + 'abcd' + '\\r'), 'abcd' + sp + 'abcd')
+
+    def test_a_typed_break_after_a_stretch_that_already_wraps_is_dropped_so_no_short_row_is_left(self):
+        w = self.wrapper(grid_px=120, prop_px=100, max_lines=0)       # two 4-letter words fit on a row
+        sp = self.SPACE
+        br = '\\r' + sp
+        three = sp.join(['abcd'] * 3)                                   # takes two rows by itself
+        # the typed break comes after a stretch of two rows: without flow() it would leave "abcd" alone on a row
+        out = w.wrap(three + br + 'abcd')
+        self.assertEqual(out, 'abcd' + sp + 'abcd' + '\\r' + sp + 'abcd' + sp + 'abcd')
+        self.assertEqual((w.reflowed, w.breaks), (1, 1))
+        # after a stretch of one row the break is the translator's own row and stays
+        kept = sp.join(['abcd'] * 2) + br + 'abcd'
+        self.assertEqual(w.wrap(kept), kept)
+        self.assertEqual(w.reflowed, 1)
+        # a chain: the merged stretch still takes two rows, so the next typed break goes too
+        out = w.wrap(three + br + 'abcd' + br + 'abcd')
+        self.assertEqual(out, 'abcd' + sp + 'abcd' + '\\r' + sp + 'abcd' + sp + 'abcd' + '\\r' + sp + 'abcd')
+        self.assertEqual(w.reflowed, 2)                                 # texts, not breaks
+        # a break at the very start of a text has nothing before it: it stays
+        self.assertEqual(w.wrap(br + 'abcd'), br + 'abcd')
+
+    def test_a_typed_break_in_a_quoted_text_is_dropped_the_same_way_and_the_blank_marker_goes_with_it(self):
+        w = self.wrapper(marker=True, grid_px=130, prop_px=100, max_lines=0)
+        mk, sp = self.MARK, self.SPACE
+        typed = sp.join(['abcd'] * 3) + '\\r' + mk + 'abcd'
+        out = w.wrap(typed, 0, 0, True)
+        self.assertEqual(out, 'abcd' + sp + 'abcd' + '\\r' + mk + 'abcd' + sp + 'abcd')
+        self.assertEqual(w.reflowed, 1)
+        # a one-row stretch before the break keeps it, with the marker that starts the next row
+        kept = 'abcd' + '\\r' + mk + 'abcd'
+        self.assertEqual(w.wrap(kept, 0, 0, True), kept)
+        self.assertEqual(w.reflowed, 1)
 
 
 def fake_exe(enum_calls=2, overlay=b'', imports=('LoadLibraryA', 'GetProcAddress', 'EnumFontFamiliesExA'), hooks=True):

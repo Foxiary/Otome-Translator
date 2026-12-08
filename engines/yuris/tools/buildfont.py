@@ -26,6 +26,8 @@ widths.json lists the width of each one; exepatch.py then makes the game space t
         [--latin-quotes]    the same for the curly quotes ‘ ’ “ ” (they are full-width characters in Shift-JIS)
         [--latin-marks]     the same for the full-width ！ ？ (lines the sheet leaves in Japanese, e.g. 「！？」, and
                             the speaker ？？？) : they are drawn as the Latin ! ?
+        [--latin-symbols]   the thought brackets （ ） are drawn as ( ) in the full cell the engine counts (like 「 」); the
+                            dash ―, ・, ≪ ≫, ＆ and the full-width digits as the Latin — · « » & 0-9
 
 Both source fonts must allow modification (SIL OFL, Apache ...). Their copyright and license
 notices are copied into the new font; keep the license files next to it if you share it.
@@ -58,6 +60,13 @@ ELLIPSIS = 0x2026                                   # … (Shift-JIS 0x8163): --
 LATIN_QUOTES = (0x2018, 0x2019, 0x201C, 0x201D)     # ‘ ’ “ ” (Shift-JIS 0x8165-0x8168): --latin-quotes draws them like the Latin font
 OPENING_QUOTES = (0x2018, 0x201C)
 LATIN_MARKS = {0xFF01: 0x21, 0xFF1F: 0x3F}          # ！ ？ (Shift-JIS 0x8149, 0x8148) -> the Latin ! ? (--latin-marks)
+# ― ・ ≪ ≫ ＆ ０-９ -> the Latin em dash, middle dot, « », &, 0-9 (--latin-symbols); each takes its own width
+LATIN_SYMBOLS = {0x2015: 0x2014, 0x30FB: 0xB7, 0x226A: 0xAB, 0x226B: 0xBB, 0xFF06: 0x26,
+                 **{0xFF10 + i: 0x30 + i for i in range(10)}}
+# （ ） -> ( ) (--latin-symbols): like 「 」 they keep the full cell the engine counts, the opening one flush right and the
+# closing one flush left, so a thought line keeps its place and its continuation lines hang under the first letter
+PAREN_BRACKETS = {0xFF08: (0x28, True), 0xFF09: (0x29, False)}
+JOINED = (0x2015,)       # the dash is stretched edge to edge of its advance, so the usual pair ―― is one unbroken line
 KANA_ETC = (list(range(0x3000, 0x3040)) + list(range(0x3041, 0x3100)) + list(range(0xFF01, 0xFF5F)) +
             [0xFFE0, 0xFFE1, 0xFFE5])
 
@@ -147,6 +156,17 @@ def flush_in_cell(latin, cp, scale, right, why):
     bias = (free - side) / free if right else side / free
     g, _, note = fit(latin, cp, FULL, FULL_INK, scale, max(0.0, min(1.0, bias)))
     return g, FULL, note
+
+
+def joined(src, cp, scale, tracking=0):
+    """-> (glyph, advance): the glyph of cp with its natural advance, stretched so that its ink runs from one edge
+    of the advance to the other (a dash then meets the next one without a gap)."""
+    b = src.bounds(cp)
+    adv = max(1, int(round(src.advance(cp) * scale + tracking)))
+    if b is None or b[2] <= b[0]:
+        return TTGlyphPen(None).glyph(), adv
+    sx = adv / (b[2] - b[0])
+    return src.draw(cp, sx, scale, -b[0] * sx), adv
 
 
 def quote_bracket(latin, scale, opening):
@@ -264,8 +284,13 @@ def build(a):
     # everything else the game shows comes from the Japanese font
     stand_cps = {ord(s) for s in stand.values()}
     missing = []
+    natural = {}                                   # code point -> (Latin code point it is drawn as, the option that asks)
+    for on, table, opt in ((a.latin_marks, LATIN_MARKS, '--latin-marks'), (a.latin_symbols, LATIN_SYMBOLS, '--latin-symbols')):
+        if on:
+            natural.update({cp: (src, opt) for cp, src in table.items()})
+    parens = PAREN_BRACKETS if a.latin_symbols else {}
     for cp in sorted(set(KANA_ETC) | in_game | ({ELLIPSIS} if a.latin_ellipsis else set()) |
-                     (set(LATIN_QUOTES) if a.latin_quotes else set()) | (set(LATIN_MARKS) if a.latin_marks else set())):
+                     (set(LATIN_QUOTES) if a.latin_quotes else set()) | set(natural) | set(parens)):
         if cp in cmap or cp in stand_cps or cp < 0x80 or 0xFF61 <= cp <= 0xFF9F:
             continue                               # ASCII is done; half-width katakana are the stand-ins
         if a.bracket_quotes and cp in QUOTE_BRACKETS:
@@ -294,12 +319,20 @@ def build(a):
                 g, adv, note = flush_in_cell(latin, cp, a.scale, cp in OPENING_QUOTES, '--latin-quotes')
                 put(cp, g, FULL, note)
             continue
-        if a.latin_marks and cp in LATIN_MARKS:
-            src = LATIN_MARKS[cp]
+        if cp in parens:
+            src, opening = parens[cp]
+            g, adv, note = flush_in_cell(latin, src, a.scale, opening, '--latin-symbols')
+            put(cp, g, FULL, note)            # no width_of, like 「 」: the engine keeps its own full-cell step
+            continue
+        if cp in natural:
+            src, opt = natural[cp]
             if not latin.has(src):
-                raise SystemExit('the Latin font has no glyph for %s (needed by --latin-marks)' % chr(src))
-            if prop:                      # the Latin ! or ?: its own shape and width, whatever cell the engine counts
-                g, adv, note = fit(latin, src, FULL, FULL_INK, a.scale, natural=True, tracking=a.tracking)
+                raise SystemExit('the Latin font has no glyph for %s (needed by %s)' % (chr(src), opt))
+            if prop:                      # the Latin glyph: its own shape and width, whatever cell the engine counts
+                if cp in JOINED:
+                    (g, adv), note = joined(latin, src, a.scale, a.tracking), ''
+                else:
+                    g, adv, note = fit(latin, src, FULL, FULL_INK, a.scale, natural=True, tracking=a.tracking)
                 put(cp, g, adv, note)
                 width_of(chr(cp), adv)
             else:                         # a full cell, the mark in its middle like a full-width one
@@ -375,6 +408,9 @@ def main(argv=None):
     ap.add_argument('--latin-marks', action='store_true',
                     help='draw the full-width ！ ？ from the Latin font (as a Latin ! ?; with --proportional also its own width) '
                          'instead of the Japanese font')
+    ap.add_argument('--latin-symbols', action='store_true',
+                    help='draw the thought brackets （ ） as ( ) (full cell, like 「 」), and ― ・ ≪ ≫ ＆ and the full-width digits '
+                         'from the Latin font (their own shape; with --proportional also their own width)')
     ap.add_argument('--latin-ellipsis', action='store_true',
                     help='draw the ellipsis … from the Latin font (dots on the baseline) instead of the Japanese font (dots mid-height)')
     ap.add_argument('--choice-marker', metavar='KANJI',

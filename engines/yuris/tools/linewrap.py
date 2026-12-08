@@ -50,6 +50,7 @@ class Wrapper:
         self.max_lines = max_lines        # rows the game shows of one text (0: no limit)
         self.flattened = 0                # texts whose typed breaks were dropped to get under max_lines
         self.overlong = 0                 # texts still longer than max_lines after that
+        self.reflowed = 0                 # texts that lost a typed break which followed a stretch that already wrapped
 
     def key(self, ch):
         raw = ch.encode('cp932')
@@ -92,9 +93,48 @@ class Wrapper:
         pat = re.compile('(?:%s)*%s(?:%s)*' % (spc, HARD_BREAK.pattern, after))
         return pat.sub(lambda m: self.space if m.start() > 0 and m.end() < len(text) else '', text)
 
+    def rows_of(self, seg, indent, wide, lead):
+        """How many rows one stretch of text between typed breaks takes once it is wrapped (lead: it follows a typed
+        break, so in a quoted text it starts with the marker)."""
+        if wide and self.marker is not None and lead:
+            seg = self.marker + seg.lstrip(self.space + self.marker)
+        before = self.breaks
+        n = self.rows(self.segment(seg, indent, 0, wide and self.marker is not None))
+        self.breaks = before
+        return n
+
+    def flow(self, text, indent=0, wide=False):
+        """text without the typed breaks that follow a stretch which already takes more than one row.
+        The Japanese script ends its rows by hand at the frame (a word may even be cut: "敷い\\rて――") and the
+        translation copies those breaks, but a Vietnamese stretch is longer, wraps by itself, and the typed break
+        then leaves a short ragged row in the middle of the paragraph ("... Tôi sẽ trải / thứ gì đó / dưới sàn rồi").
+        Such a break is replaced by a space, so the words flow on; a break after a stretch of one row stays, it is
+        the translator's own row."""
+        parts = HARD_BREAK.split(text)        # text, break, text, break ...
+        if len(parts) < 3:
+            return text
+        strip = self.space + (self.marker or '')
+        out = cur = parts[0]
+        lead, dropped = False, False
+        for j in range(1, len(parts), 2):
+            brk, nxt = parts[j], parts[j + 1]
+            rest = nxt.lstrip(strip)
+            if rest and cur.strip(strip) and self.rows_of(cur, indent, wide, lead) > 1:
+                out = out.rstrip(self.space) + self.space + rest
+                cur = cur.rstrip(self.space) + self.space + rest
+                dropped = True
+            else:
+                out += brk + nxt
+                cur, lead = nxt, True
+        if dropped:
+            self.reflowed += 1
+        return out
+
     def wrap(self, text, indent=0, tail=0, wide=False):
-        """The text with the breaks put in (see _wrap). When that takes more rows than max_lines and the text
-        holds breaks the translator typed, they are dropped if that saves rows."""
+        """The text with the breaks put in (see _wrap), after flow() dropped the typed breaks that only copy a
+        Japanese wrap. When that takes more rows than max_lines and the text still holds breaks the translator
+        typed, they are dropped if that saves rows."""
+        text = self.flow(text, indent, wide)
         before = self.breaks
         out = self._wrap(text, indent, tail, wide)
         if self.max_lines and self.rows(out) > self.max_lines and HARD_BREAK.search(text):
