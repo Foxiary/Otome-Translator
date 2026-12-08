@@ -23,6 +23,9 @@ widths.json lists the width of each one; exepatch.py then makes the game space t
         [--bracket-quotes]  draw the dialogue brackets 「 」 as the double quote "
         [--latin-ellipsis]  draw the ellipsis … like the Latin font (with --proportional it gets a width
                             in widths.json, so apply again with --wrap and build exepatch.py with it)
+        [--latin-quotes]    the same for the curly quotes ‘ ’ “ ” (they are full-width characters in Shift-JIS)
+        [--latin-marks]     the same for the full-width ！ ？ (lines the sheet leaves in Japanese, e.g. 「！？」, and
+                            the speaker ？？？) : they are drawn as the Latin ! ?
 
 Both source fonts must allow modification (SIL OFL, Apache ...). Their copyright and license
 notices are copied into the new font; keep the license files next to it if you share it.
@@ -52,6 +55,9 @@ LEFT_BIAS = {c: 0.25 for c in ".,:;!'’)]}"}
 RIGHT_BIAS = {c: 0.75 for c in "([{"}
 QUOTE_BRACKETS = {0x300C: True, 0x300D: False}      # 「 draws an opening quote, 」 a closing one (--bracket-quotes)
 ELLIPSIS = 0x2026                                   # … (Shift-JIS 0x8163): --latin-ellipsis draws it like the Latin font does
+LATIN_QUOTES = (0x2018, 0x2019, 0x201C, 0x201D)     # ‘ ’ “ ” (Shift-JIS 0x8165-0x8168): --latin-quotes draws them like the Latin font
+OPENING_QUOTES = (0x2018, 0x201C)
+LATIN_MARKS = {0xFF01: 0x21, 0xFF1F: 0x3F}          # ！ ？ (Shift-JIS 0x8149, 0x8148) -> the Latin ! ? (--latin-marks)
 KANA_ETC = (list(range(0x3000, 0x3040)) + list(range(0x3041, 0x3100)) + list(range(0xFF01, 0xFF5F)) +
             [0xFFE0, 0xFFE1, 0xFFE5])
 
@@ -258,7 +264,8 @@ def build(a):
     # everything else the game shows comes from the Japanese font
     stand_cps = {ord(s) for s in stand.values()}
     missing = []
-    for cp in sorted(set(KANA_ETC) | in_game | ({ELLIPSIS} if a.latin_ellipsis else set())):
+    for cp in sorted(set(KANA_ETC) | in_game | ({ELLIPSIS} if a.latin_ellipsis else set()) |
+                     (set(LATIN_QUOTES) if a.latin_quotes else set()) | (set(LATIN_MARKS) if a.latin_marks else set())):
         if cp in cmap or cp in stand_cps or cp < 0x80 or 0xFF61 <= cp <= 0xFF9F:
             continue                               # ASCII is done; half-width katakana are the stand-ins
         if a.bracket_quotes and cp in QUOTE_BRACKETS:
@@ -274,6 +281,29 @@ def build(a):
                 width_of(chr(cp), adv)
             else:                         # a full cell, the dots flush left so they follow the word
                 g, adv, note = flush_in_cell(latin, cp, a.scale, False, '--latin-ellipsis')
+                put(cp, g, FULL, note)
+            continue
+        if a.latin_quotes and cp in LATIN_QUOTES:
+            if not latin.has(cp):
+                raise SystemExit('the Latin font has no glyph for %s (needed by --latin-quotes)' % chr(cp))
+            if prop:                      # the Latin quote's own shape and width, so the text closes up around it
+                g, adv, note = fit(latin, cp, FULL, FULL_INK, a.scale, natural=True, tracking=a.tracking)
+                put(cp, g, adv, note)
+                width_of(chr(cp), adv)
+            else:                         # a full cell: an opening quote flush right, a closing one flush left
+                g, adv, note = flush_in_cell(latin, cp, a.scale, cp in OPENING_QUOTES, '--latin-quotes')
+                put(cp, g, FULL, note)
+            continue
+        if a.latin_marks and cp in LATIN_MARKS:
+            src = LATIN_MARKS[cp]
+            if not latin.has(src):
+                raise SystemExit('the Latin font has no glyph for %s (needed by --latin-marks)' % chr(src))
+            if prop:                      # the Latin ! or ?: its own shape and width, whatever cell the engine counts
+                g, adv, note = fit(latin, src, FULL, FULL_INK, a.scale, natural=True, tracking=a.tracking)
+                put(cp, g, adv, note)
+                width_of(chr(cp), adv)
+            else:                         # a full cell, the mark in its middle like a full-width one
+                g, adv, note = fit(latin, src, FULL, FULL_INK, a.scale)
                 put(cp, g, FULL, note)
             continue
         if not jp.has(cp):
@@ -339,6 +369,12 @@ def main(argv=None):
     ap.add_argument('--widths', help='with --proportional: where to write the widths (default: <out without .ttf>.widths.json)')
     ap.add_argument('--bracket-quotes', action='store_true',
                     help='draw the dialogue brackets 「 」 as the double quote " (the script keeps its brackets)')
+    ap.add_argument('--latin-quotes', action='store_true',
+                    help='draw the curly quotes ‘ ’ “ ” from the Latin font instead of the Japanese font (a Latin shape; with '
+                         '--proportional also its own width, so the text closes up around them)')
+    ap.add_argument('--latin-marks', action='store_true',
+                    help='draw the full-width ！ ？ from the Latin font (as a Latin ! ?; with --proportional also its own width) '
+                         'instead of the Japanese font')
     ap.add_argument('--latin-ellipsis', action='store_true',
                     help='draw the ellipsis … from the Latin font (dots on the baseline) instead of the Japanese font (dots mid-height)')
     ap.add_argument('--choice-marker', metavar='KANJI',

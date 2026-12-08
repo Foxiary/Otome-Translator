@@ -52,6 +52,9 @@ LEVEL2 = (0x989F, 0xEAA4)  # JIS X 0208 level-2 kanji, as Shift-JIS codes
 # backslash that starts an inline code) therefore get a stand-in like the letters Shift-JIS lacks.
 LEXER_WORD = re.compile(r'[A-Za-z0-9_.]')
 LEXED = ('dialogue', 'thought', 'narration', 'choice')   # story categories the lexer reads as text
+# Japanese writes a family name and a given name together, and the game prints them as two codes in a row
+# (\TXSG(101)\TXSG(102) = Tachiki + Karen); a Latin script needs a space between them.
+GLUED_NAMES = re.compile(r'(\\TXSG\(\d+\))(?=\\TXSG\()')
 
 
 def separator(c):
@@ -589,6 +592,9 @@ def apply_story(game, tabs, enc, rep, nl, tips_renames, wrapper=None):
             if bad:
                 rep.add('problem', tab, ln, cat, 'characters Shift-JIS cannot hold: ' + ' '.join(bad))
                 continue
+            glued = 0
+            if u.category in ('dialogue', 'thought', 'narration'):
+                new, glued = GLUED_NAMES.subn(lambda m: m.group(1) + enc.map.get(' ', ' '), new)
             if wrapper and wrapper.marker and u.category == 'choice':
                 new = wrapper.marker + new         # the blank that makes the exe centre the button text by its real width
                 wrapper.marked += 1
@@ -619,6 +625,8 @@ def apply_story(game, tabs, enc, rep, nl, tips_renames, wrapper=None):
             msg = check_codes(u.jp, new) if u.category in ('dialogue', 'thought', 'narration') else ''
             if u.category in NATIVE and new != unicodedata.normalize('NFC', vi).translate(FIXES):
                 msg = 'drawn by Windows, not by the game font: accents removed (%s)' % new
+            if glued:
+                msg = (msg + '; ' if msg else '') + 'two names the game fills in were written together: a space was put between them'
             left = enc.separators(new) if u.category in LEXED else []
             if left:
                 rep.cut += 1
@@ -630,6 +638,9 @@ def apply_story(game, tabs, enc, rep, nl, tips_renames, wrapper=None):
                 # a quoted line is indented under its opening bracket, and the closing bracket is added after the text
                 ind = len(u.bracket.encode('cp932')) * 11 if u.bracket else 0
                 new = wrapper.wrap(new, ind, ind, wide)
+                if wrapper.max_lines and wrapper.rows(new) > wrapper.max_lines:
+                    msg = (msg + '; ' if msg else '') + 'takes %d rows: the game shows %d (the BackLog cuts the rest off)' % (
+                        wrapper.rows(new), wrapper.max_lines)
             edits[path][ln].append((a, b, new))
             expect.append((path, ln, cat, new, k))
             if u.category == 'input_default':
@@ -882,6 +893,8 @@ def main(argv=None):
     ap.add_argument('--wrap', metavar='WIDTHS.JSON', help='break story lines between words, with the letter widths buildfont.py --proportional wrote (see linewrap.py)')
     ap.add_argument('--wrap-grid-px', type=int, default=781, help='with --wrap: what the engine fits in a line, in its own 11 px per half-width character (default 781)')
     ap.add_argument('--wrap-prop-px', type=int, default=759, help='with --wrap: the widest a line may be drawn, with real letter widths (default 759)')
+    ap.add_argument('--wrap-max-lines', type=int, default=3, help='with --wrap: rows the game shows of one text (default 3; 0 = no limit). '
+                    'A text that takes more has the breaks the translator typed dropped, so a row ends only where the frame is reached')
     ap.add_argument('--report', help='CSV of skipped rows and warnings (default: <out>/applysheet_report.csv with --apply)')
     ap.add_argument('--newline', metavar='CODE', help='what a line break typed inside a vi_text cell becomes, e.g. "\\r"')
     ap.add_argument('--strict', action='store_true', help='write nothing unless every filled row can be applied')
@@ -902,7 +915,7 @@ def main(argv=None):
     tips = apply_glossary(ybn, tabs, enc, rep, nl)
     wrapper = None
     if a.wrap:
-        wrapper = linewrap.Wrapper(a.wrap, enc.map.get(' ', ' '), a.wrap_grid_px, a.wrap_prop_px)
+        wrapper = linewrap.Wrapper(a.wrap, enc.map.get(' ', ' '), a.wrap_grid_px, a.wrap_prop_px, max_lines=a.wrap_max_lines)
     scripts, edits, expect, speaker_vi, refs = apply_story(game, tabs, enc, rep, nl, tips, wrapper)
     apply_names(ybn, tabs, enc, rep, nl, speaker_vi)
     apply_system(ybn, tabs, enc, rep, nl)
@@ -956,6 +969,9 @@ def main(argv=None):
         c['applied'], c['warning'], c['stale'], c['problem'], c['ignored']))
     if wrapper:
         print('line breaks inserted between words: %d' % wrapper.breaks)
+        if wrapper.max_lines:
+            print('texts that took more than %d rows: typed breaks dropped in %d, still too long in %d (see the report)' % (
+                wrapper.max_lines, wrapper.flattened, wrapper.overlong))
         if wrapper.marker:
             print('choices started with the centring marker: %d' % wrapper.marked)
     print('would change: %d story script(s), %d compiled script(s), %d text file(s)' % (len(scenario_text), len(ybn_new), len(texts)))

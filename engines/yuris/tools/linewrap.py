@@ -16,6 +16,10 @@ A line must satisfy two limits, both measured from where the text starts:
 
 A break inside a name or any other code the game fills in (\\TXSG(...)) cannot be measured, so such a
 code counts as a word of `unknown_px` pixels.
+
+The game shows at most `max_lines` (3) rows of one text: the BackLog cuts a fourth row off. When the breaks
+the translator typed leave more rows than that, they are dropped for that text (the words flow and a row ends
+only where the frame is reached); if that makes fewer rows it is kept.
 """
 import json
 import re
@@ -28,7 +32,7 @@ FILLED_IN = ('TXSG', 'G', 'G.P')                          # codes that print a n
 
 
 class Wrapper:
-    def __init__(self, widths_path, space, grid_px=781, prop_px=759, unknown_px=88):
+    def __init__(self, widths_path, space, grid_px=781, prop_px=759, unknown_px=88, max_lines=3):
         with open(widths_path, encoding='utf-8') as f:
             w = json.load(f)
         self.ref = w.get('ref', 23)
@@ -43,6 +47,9 @@ class Wrapper:
         self.grid_px, self.prop_px, self.unknown_px = grid_px, prop_px, unknown_px
         self.breaks = 0                   # breaks inserted so far
         self.marked = 0                   # choices started with the marker so far
+        self.max_lines = max_lines        # rows the game shows of one text (0: no limit)
+        self.flattened = 0                # texts whose typed breaks were dropped to get under max_lines
+        self.overlong = 0                 # texts still longer than max_lines after that
 
     def key(self, ch):
         raw = ch.encode('cp932')
@@ -73,7 +80,36 @@ class Wrapper:
             out.append((ch,) + self.char(ch))
         return out
 
+    def rows(self, text):
+        """How many rows a wrapped text takes (every break, typed or inserted, starts a new one)."""
+        return len(HARD_BREAK.findall(text)) + 1
+
+    def unbreak(self, text):
+        """text with each break the translator typed turned into one space (none at its very start or end);
+        the spaces and the marker that follow a break go with it."""
+        spc = re.escape(self.space)
+        after = spc if not self.marker else '(?:%s|%s)' % (spc, re.escape(self.marker))
+        pat = re.compile('(?:%s)*%s(?:%s)*' % (spc, HARD_BREAK.pattern, after))
+        return pat.sub(lambda m: self.space if m.start() > 0 and m.end() < len(text) else '', text)
+
     def wrap(self, text, indent=0, tail=0, wide=False):
+        """The text with the breaks put in (see _wrap). When that takes more rows than max_lines and the text
+        holds breaks the translator typed, they are dropped if that saves rows."""
+        before = self.breaks
+        out = self._wrap(text, indent, tail, wide)
+        if self.max_lines and self.rows(out) > self.max_lines and HARD_BREAK.search(text):
+            kept, self.breaks = self.breaks, before
+            alt = self._wrap(self.unbreak(text), indent, tail, wide)
+            if self.rows(alt) < self.rows(out):
+                self.flattened += 1
+                out = alt
+            else:
+                self.breaks = kept
+        if self.max_lines and self.rows(out) > self.max_lines:
+            self.overlong += 1
+        return out
+
+    def _wrap(self, text, indent=0, tail=0, wide=False):
         """text with a \\r put before the space that ends each line. indent: px the engine leaves at the left
         of every line (a quoted line is indented under the opening bracket); tail: px of what is appended
         after the text (the closing bracket). wide: the text is quoted and the widths file names a blank (the

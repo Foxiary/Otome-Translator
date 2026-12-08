@@ -169,7 +169,7 @@ width; this is the same thing for YU-RIS, in three parts. Use the same font name
 it **must start with `VN`** (the exe patch only touches text drawn in such a face):
 
 ```powershell
-python buildfont.py --map map.json --game patch --name "VN Mincho P" --latin Newsreader_14pt-Regular.ttf --japanese SourceHanSerifCN-Regular.otf --proportional --scale 1.05 --bracket-quotes --latin-ellipsis --choice-marker 侖 --out patch/ゲームデータ/VNMinchoP.ttf
+python buildfont.py --map map.json --game patch --name "VN Mincho P" --latin Newsreader_14pt-Regular.ttf --japanese SourceHanSerifCN-Regular.otf --proportional --scale 1.05 --bracket-quotes --latin-ellipsis --latin-quotes --latin-marks --choice-marker 侖 --out patch/ゲームデータ/VNMinchoP.ttf
 python applysheet.py --sheet S.xlsx --game G --out patch --map map.json --font "VN Mincho P" --wrap widths.json --apply
 python exepatch.py --exe G/ゲームデータ/MonochromeWizard.exe --widths widths.json --out patch/ゲームデータ/MonochromeWizard.exe --font-file VNMinchoP.ttf
 ```
@@ -210,7 +210,14 @@ new font.)
   letters and `.`, so a space stand-in is put after `\r` when the next word starts with one (the patch gives
   it no width); narration does that, quoted text uses the marker instead.
   Names filled in by the game (`\TXSG(101)`) are counted as 88 px. `--wrap-grid-px` / `--wrap-prop-px`
-  change the limits. A break the translator typed (`\r`) is kept.
+  change the limits. A break the translator typed (`\r`) is kept, unless the text would then take more than
+  3 rows: the game shows 3 rows of one text and the BackLog cuts the fourth off. Such a text has its typed
+  breaks dropped (the words flow, a row ends only at the frame) when that saves rows (`--wrap-max-lines N`,
+  0 = never); a text that still takes more than N rows is listed in the report ("takes 4 rows") for the
+  translator to shorten.
+- **Names next to each other.** Japanese writes a family name and a given name together, and the game fills
+  them in with two codes in a row (`\TXSG(101)\TXSG(102)`). `applysheet.py` puts a space between two such
+  codes in story text (`Tachiki Karen`, not `TachikiKaren`); the report says so.
 
 Without `exepatch.py` the font still works with a fixed cell (build it without `--proportional`,
 install it in Windows), only with the spacing described at the start of this section.
@@ -233,8 +240,28 @@ font: three dots at mid-height filling a whole cell (`má···`). With `--latin
 draws it: the dots on the baseline with the font's own spacing. With `--proportional` it also gets a width
 in `widths.json` (about 16 px instead of a cell), so unlike the quotes this changes the widths: run
 `applysheet.py --wrap` and `exepatch.py` again with the new `widths.json` (the line breaks depend on it;
-the exe's table holds up to 255 widths, 208 are used). The other Japanese punctuation the translation
-still uses (`“ ” ‘ ’ ― ・ 。 ～`) is drawn by the Japanese font as before.
+the exe's table holds up to 255 widths, 216 are used with the quotes and marks below). The other Japanese
+punctuation the translation still uses (`― ・ 。 ～`) is drawn by the Japanese font as before.
+
+### The curly quotes: `buildfont.py --latin-quotes`
+
+`“ ” ‘ ’` are stored as Shift-JIS `0x8167 0x8168 0x8165 0x8166`, full-width characters, so by default the
+Japanese font draws them: a wide quote that sits in a full 23 px cell with a gap on one side (`“ Rác`).
+Choice buttons (`“…”`) and quoted phrases inside narration use them. With `--latin-quotes` the Latin font
+draws all four, with their own shapes and, with `--proportional`, their own widths (about 10 px for
+`“ ”`, 6 px for `‘ ’` at the 23 px size), so the quote hugs the word it belongs to. In a fixed-cell
+font the opening quotes are put flush right and the closing ones flush left in their cell. The font
+refuses the option if the Latin font lacks one of the four. Like `--latin-ellipsis` it changes
+`widths.json`: run `applysheet.py --wrap` and `exepatch.py` again with the new file.
+
+### The full-width ! and ?: `buildfont.py --latin-marks`
+
+`！` and `？` are Shift-JIS `0x8149` and `0x8148`. The sheet has no cell for the story lines that hold nothing
+else (`「！？」`, `「！」`, `「……？」`: 264 lines, plus the speaker `？？？`), so the game keeps the Japanese characters and
+the Japanese font draws them, each in a full 23 px cell: `" !  ?  "`. With `--latin-marks` the Latin font draws
+them as its own `!` and `?` (with `--proportional` also with their own widths, about 6.8 and 11.4 px at the 23 px
+size), so the line reads `"!?"`. Like the quotes it changes `widths.json`; the scripts themselves do not change
+(no sheet line is involved), so only the font and the exe need rebuilding.
 
 ### The marker: `buildfont.py --choice-marker KANJI`
 
