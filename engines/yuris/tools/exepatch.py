@@ -27,11 +27,16 @@ before, so they must all start with one double-byte (full cell) blank. It has no
 It only touches text drawn in a font whose face name begins with "VN" (the stand-in font from
 buildfont.py), so every other font in the game behaves as before.
 
-Three things are added to the exe, in a new section ".vnfix" (code, tables, line state):
+A speaker's name of more than 8 bytes is squeezed by the engine to a narrower cell and pushed to the right (see
+NAME_CX below). Hook 1 puts such a name back at the left edge and draws it in the full cell, narrowed only when
+its real width passes --name-width; hook 4 hands the engine that cell, hook 2 spaces the letters by it.
+
+Four things are added to the exe, in a new section ".vnfix" (code, tables, line state):
     hook 1  the start of the draw-string routine: where the running x of the string begins
     hook 2  where the routine moves on to the next character of a string
     hook 3  (only with --font-file) the call that lists the installed fonts: first loads the
             font file next to the game as a private font, so it needs no installing in Windows
+    hook 4  (unless --name-width 0) the read of the cell width of the character about to be drawn
 The hooks are found by their exact bytes: another build of the game is refused, not guessed at.
 The patched exe is written to --out; the original is never modified.
 """
@@ -48,6 +53,9 @@ HOOK1_BACK = 0x4276AF
 HOOK2 = 0x42777D   # add [esp+58h],eax ; movzx esi,byte [ebp+edi] -> advance to the next character
 HOOK2_BYTES = bytes.fromhex('01442458 0fb6743d00')
 HOOK2_BACK = 0x427786
+HOOK4 = 0x427710   # mov edx,[esi*4+5B8628h] -> the cell width of the character about to be drawn
+HOOK4_BYTES = bytes.fromhex('8b14b528865b00')
+HOOK4_BACK = 0x427717
 SLOT = 0x5B8624         # current font slot
 FONT_INDEX = 0x5B8604   # slot -> font index
 FONT_NAMES = 0x5B85F4   # pointer to the array of face-name pointers
@@ -57,6 +65,15 @@ LEAD = 0x59B4C0         # byte -> 1 when it starts a double-byte character
 
 REF = 23                # widths.json is measured at this cell height
 CENTER = 512            # the middle of a choice button, in pixels (the buttons are the width of the 1024 px window)
+# A speaker's name is drawn in a cell NAME_CX wide and NAME_CY high (TD.SIZE(26, 26) as the engine fits it into the name
+# box). Once it is longer than 8 bytes the engine squeezes the cell to 184 / bytes wide (never under 16) and moves the
+# start of the name 6 * (22 - cell) pixels to the right (12, 24, 36 for 9, 10, 11 or more bytes). That suits a Japanese
+# name, not a Vietnamese one: the letters were squeezed to a third and the name ran out of its box.
+NAME_CX = 23
+NAME_CY = 24
+NAME_WIDTH = 208        # the widest a name may be drawn, in pixels (--name-width; 0 leaves the names to the engine).
+                        # The name box shows about 217 px of it: a longer name is cut off at its right edge
+NAME_MIN_CX = 14        # a name is never squeezed to a narrower cell than this
 SECTION = b'.vnfix'
 SEC_FLAGS = 0xE0000060  # code + initialised data, readable, writable, executable
 
@@ -265,13 +282,20 @@ def at(va):
 
 
 # ---------------------------------------------------------------- the code that goes into the new section
-def build_code(base, imports, with_font, marker=None, center=CENTER):
+def build_code(base, imports, with_font, marker=None, center=CENTER, name_width=NAME_WIDTH):
     """Machine code for the hooks. `base` is the virtual address of the section. marker: the Shift-JIS code of the
-    character that makes hook 1 centre a whole string (see below), or None."""
+    character that makes hook 1 centre a whole string (see below), or None. name_width: see NAME_WIDTH (0 = off)."""
     a = Asm(base)
     T1, KT, ST, SC = base + TAB1, base + KTAB, base + STATE, base + SCR
     GW, WP, RR, KNOWN, LOADED, BLANK, FRESH = SC + 0, SC + 4, SC + 8, SC + 12, SC + 16, SC + 20, SC + 24
-    RSUM = SC + 28
+    RSUM, SHIFT, NAMECX = SC + 28, SC + 32, SC + 36      # NAMECX: the cell width a name is drawn in, 0 = as the table says
+
+    def cellx(reg, label):                    # reg = the cell width in force (ecx = slot)
+        if name_width:
+            a.mov(reg, at(NAMECX)); a.test(reg, reg); a.jcc(JNE, label)
+        a.mov(reg, M(index=ECX, scale=4, disp=CELL_X))
+        if name_width:
+            a.label(label)
 
     # ---- fontvn: eax = 1 when the font being drawn with is called "VN..."
     a.label('fontvn')
@@ -294,7 +318,7 @@ def build_code(base, imports, with_font, marker=None, center=CENTER):
     a.movzx_b(EDI, M(EAX, disp=LEAD))
     a.inc(EDI)
     a.mov(ECX, at(SLOT))
-    a.mov(EDX, M(index=ECX, scale=4, disp=CELL_X))
+    cellx(EDX, 'wc1')
     a.imul(EDX, EDI)
     a.shr(EDX, 1)
     a.shl(EDX, 4)
@@ -330,12 +354,24 @@ def build_code(base, imports, with_font, marker=None, center=CENTER):
     a.mov(M(disp=KNOWN), 1)
     a.mov(ECX, at(SLOT))
     a.mov(EAX, M(index=ECX, scale=4, disp=CELL_Y))
-    a.imul(EDX, EAX)
+    a.imul(EDX, EAX)                           # width * cell height / REF
+    if name_width:                             # a name drawn in a cell NAMECX wide (of NAME_CX): squeezed to that
+        a.mov(EBX, at(NAMECX)); a.test(EBX, EBX); a.jcc(JE, 'wy_plain')
+        a.imul(EDX, EBX)
+        a.add(EDX, REF * NAME_CX // 2)
+        a.mov(EAX, EDX)
+        a.xor(EDX, EDX)
+        a.mov(ECX, REF * NAME_CX)
+        a.div(ECX)
+        a.jmp('wy_have')
+        a.label('wy_plain')
     a.add(EDX, REF // 2)
     a.mov(EAX, EDX)
     a.xor(EDX, EDX)
     a.mov(ECX, REF)
     a.div(ECX)
+    if name_width:
+        a.label('wy_have')
     a.mov(at(WP), EAX)
     a.label('w_done')
     a.ret()
@@ -360,9 +396,57 @@ def build_code(base, imports, with_font, marker=None, center=CENTER):
         a.mov(M(ESP, disp=28 + 4), EAX)
         a.ret()
 
+    # ---- namefix: esi = a string of several characters. A speaker's name that the engine squeezed (the cell is NAME_CY
+    # high and narrower than NAME_CX) is drawn in the full cell again, from where an unsqueezed name starts: the x asked
+    # for is moved back by the 6 * (22 - cell) the engine added. Only when the name then would be wider than
+    # NAME_WIDTH (real widths) is the cell narrowed, to NAME_WIDTH / width of its natural size, never under NAME_MIN_CX.
+    # The cell table is left as the engine set it (a name is drawn in several passes, each one asks the table again, and
+    # so does the next draw): the cell this string is drawn in is NAMECX, which hook 4 hands to the engine in place of
+    # the table's value and hook 1 clears at the start of every string. hook 2 spaces the characters by the same cell,
+    # so the letters and the gaps squeeze together.
+    if name_width:
+        a.label('namefix')
+        a.mov(ECX, at(SLOT))
+        a.mov(EAX, M(index=ECX, scale=4, disp=CELL_Y)); a.cmp(EAX, NAME_CY); a.jcc(JNE, 'nf_out')
+        a.mov(EDX, M(index=ECX, scale=4, disp=CELL_X))
+        a.cmp(EDX, NAME_CX); a.jcc(JAE, 'nf_out')           # the engine left it alone: a short name
+        a.cmp(EDX, 8); a.jcc(JB, 'nf_out')                  # not a name cell after all
+        a.mov(EAX, 22); a.sub(EAX, EDX); a.jcc(JG, 'nf_pos')
+        a.xor(EAX, EAX); a.jmp('nf_sh')
+        a.label('nf_pos')
+        a.imul3(EAX, EAX, 6)
+        a.label('nf_sh')
+        a.mov(at(SHIFT), EAX)                               # what the engine added to x
+        a.mov(at(NAMECX), NAME_CX)                          # measure the name in the full cell
+        a.mov(M(disp=RSUM), 0)
+        a.push(ESI)
+        a.label('nf_loop')
+        a.movzx_b(EAX, M(ESI)); a.test(EAX, EAX); a.jcc(JE, 'nf_done')
+        a.call('widths')
+        a.mov(EAX, at(WP)); a.add(M(disp=RSUM), EAX)
+        a.add(ESI, EDI)
+        a.jmp('nf_loop')
+        a.label('nf_done')
+        a.pop(ESI)
+        a.mov(EAX, NAME_CX * name_width * 16)
+        a.mov(ECX, at(RSUM)); a.test(ECX, ECX); a.jcc(JE, 'nf_nat')
+        a.xor(EDX, EDX); a.div(ECX)                         # eax = cell that makes the name name_width wide
+        a.cmp(EAX, NAME_CX); a.jcc(JAE, 'nf_nat')
+        a.cmp(EAX, NAME_MIN_CX); a.jcc(JAE, 'nf_set')
+        a.mov(EAX, NAME_MIN_CX); a.jmp('nf_set')
+        a.label('nf_nat')
+        a.mov(EAX, NAME_CX)
+        a.label('nf_set')
+        a.mov(at(NAMECX), EAX)
+        a.mov(EAX, at(SHIFT)); a.sub(M(ESP, disp=28 + 4), EAX)   # x asked for, back to the start of the name
+        a.label('nf_out')
+        a.ret()
+
     # ---- hook 1: start of a string.  eax = x the script asked for.
     a.label('hook1')
     a.pushfd(); a.pushad()                    # [esp+28] = eax, original frame at esp+36
+    if name_width:
+        a.mov(at(NAMECX), 0)
     a.mov(ESI, M(ESP, disp=36 + 0x5C))
     a.test(ESI, ESI); a.jcc(JE, 'h1_out')
     a.call('fontvn'); a.test(EAX, EAX); a.jcc(JE, 'h1_out')
@@ -374,7 +458,7 @@ def build_code(base, imports, with_font, marker=None, center=CENTER):
         a.call('center'); a.jmp('h1_out')
         a.label('h1_nm')
     a.call('widths')
-    a.cmp_byte(M(ESI, EDI, 1), 0); a.jcc(JNE, 'h1_out')   # more than one character: hook 2 spaces those
+    a.cmp_byte(M(ESI, EDI, 1), 0); a.jcc(JNE, 'h1_multi')   # more than one character: hook 2 spaces those
     a.mov(EBX, M(ESP, disp=28))               # x asked for
     a.mov(EDX, M(ESP, disp=36 + 0x54))        # y
     a.mov(EBP, ST); a.mov(ECX, LINES)
@@ -435,6 +519,11 @@ def build_code(base, imports, with_font, marker=None, center=CENTER):
     a.mov(EDX, M(ESP, disp=0x5C))
     a.jmp_abs(HOOK1_BACK)
 
+    a.label('h1_multi')                        # a string of several characters: a speaker's name may need namefix
+    if name_width:
+        a.call('namefix')
+    a.jmp('h1_out')
+
     # ---- hook 2: moving on inside a string.  eax = the engine's advance for the character just drawn.
     a.label('hook2')
     a.pushfd(); a.pushad()                     # edi at [esp], ebp at [esp+8], eax at [esp+28]
@@ -450,6 +539,14 @@ def build_code(base, imports, with_font, marker=None, center=CENTER):
     a.add(M(ESP, disp=0x58), EAX)
     a.movzx_b(ESI, M(EBP, EDI, 1))
     a.jmp_abs(HOOK2_BACK)
+
+    # ---- hook 4: the cell width of the character about to be drawn (replaces mov edx,[esi*4+CELL_X], esi = slot)
+    if name_width:
+        a.label('hook4')
+        a.mov(EDX, at(NAMECX)); a.test(EDX, EDX); a.jcc(JNE, 'h4_out')
+        a.mov(EDX, M(index=ESI, scale=4, disp=CELL_X))
+        a.label('h4_out')
+        a.jmp_abs(HOOK4_BACK)
 
     # ---- hook 3: load the font file privately before the game lists the installed fonts
     if with_font:
@@ -605,11 +702,11 @@ def load_marker(path):
     return m
 
 
-def patch(exe_bytes, single, double, font_file=None, marker=None, center=CENTER):
+def patch(exe_bytes, single, double, font_file=None, marker=None, center=CENTER, name_width=NAME_WIDTH):
     if marker is not None and marker not in double:
         raise PatchError('the marker %04X has no width in widths.json' % marker)
     pe = Pe(exe_bytes)
-    if pe.read(HOOK1, 8) != HOOK1_BYTES or pe.read(HOOK2, 9) != HOOK2_BYTES:
+    if pe.read(HOOK1, 8) != HOOK1_BYTES or pe.read(HOOK2, 9) != HOOK2_BYTES or pe.read(HOOK4, 7) != HOOK4_BYTES:
         raise PatchError('the exe is not the build this patch was made for (hook sites differ), or it is already patched')
     if any(name == SECTION for name, *_ in pe.secs):
         raise PatchError('the exe already has a %s section' % SECTION.decode())
@@ -625,7 +722,7 @@ def patch(exe_bytes, single, double, font_file=None, marker=None, center=CENTER)
             raise PatchError('expected the call to EnumFontFamiliesExA once or twice, found %d' % len(enum_sites))
     # the section is built for the address it will get
     va = pe.base + (pe.image_size + pe.sec_align - 1) // pe.sec_align * pe.sec_align
-    code, labels = build_code(va, imp, bool(font_file), marker, center)
+    code, labels = build_code(va, imp, bool(font_file), marker, center, name_width)
     sec = bytearray(SEC_SIZE)
     sec[:len(code)] = code
     for b, w in single.items():
@@ -650,6 +747,8 @@ def patch(exe_bytes, single, double, font_file=None, marker=None, center=CENTER)
         pe.d[o:o + length] = b'\xe9' + struct.pack('<i', target - (site + 5)) + b'\x90' * (length - 5)
     jump(HOOK1, 8, labels['hook1'])
     jump(HOOK2, 9, labels['hook2'])
+    if name_width:
+        jump(HOOK4, 7, labels['hook4'])
     for site in enum_sites:
         o = pe.off(site)
         pe.d[o:o + 6] = b'\xe8' + struct.pack('<i', labels['hook3'] - (site + 5)) + b'\x90'
@@ -663,6 +762,9 @@ def main(argv=None):
     ap.add_argument('--out', required=True, help='where to write the patched .exe')
     ap.add_argument('--font-file', metavar='NAME', help='font file beside the game exe to load as a private font (e.g. VNMincho.ttf)')
     ap.add_argument('--choice-center', type=int, default=CENTER, metavar='PX', help='x of the middle of a choice button (default %d)' % CENTER)
+    ap.add_argument('--name-width', type=int, default=NAME_WIDTH, metavar='PX', help='the widest a speaker name is drawn, in pixels; '
+                    'a longer name is squeezed to fit, and a name of more than 8 bytes is no longer pushed right by the engine '
+                    '(default %d; 0 leaves the names to the engine)' % NAME_WIDTH)
     ap.add_argument('--listing', action='store_true', help='print a disassembly of the added code (needs capstone)')
     a = ap.parse_args(argv)
     if os.path.realpath(a.exe) == os.path.realpath(a.out):
@@ -672,7 +774,7 @@ def main(argv=None):
         marker = load_marker(a.widths)
         with open(a.exe, 'rb') as f:
             data = f.read()
-        new, code, labels = patch(data, single, double, a.font_file, marker, a.choice_center)
+        new, code, labels = patch(data, single, double, a.font_file, marker, a.choice_center, a.name_width)
     except PatchError as e:
         raise SystemExit('exepatch: %s' % e)
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)

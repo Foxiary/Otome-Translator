@@ -197,7 +197,17 @@ new font.)
   previous character's grid width (a gap, a new line) starts the line again without drift. Menus and labels that are
   drawn as whole strings are advanced by the real widths. A blank at the start of a line has no width.
   A string that starts with the marker (below) is drawn centred on x = 512 by its real width
-  (`--choice-center PX` changes the 512). With `--font-file` the call that lists the installed fonts first loads that file as a private font
+  (`--choice-center PX` changes the 512). **Speaker names** (the name box, drawn in a cell 23 wide and 24
+  high) were broken for names of more than 8 bytes, which are common in Vietnamese ("Tên lưu manh 1"): the
+  engine squeezes the cell to 184 / bytes wide (not under 16) and, as if the name were right-aligned, starts
+  it `6 * (22 - cell)` px (12, 24, 36) to the right, so the letters were squeezed to a third while
+  hook 2 still spaced them by the full width, and a long name ran out of its box. Hook 1 now moves such a name
+  back to the left edge and draws it in the full cell; only a name whose real width passes `--name-width PX`
+  (default 208, the box shows about 217; 0 leaves the names to the engine) gets a narrower cell, `width / real
+  width` of 23, never under 14. The cell table is left as the engine set it (the passes of a name and the
+  next draw read it again): the cell of this string is a variable that hook 4 (the read of the cell width
+  in the draw loop) hands to the engine and hook 1 clears at the start of every string, and hook 2 spaces
+  the letters by it, so a squeezed name keeps its letter shapes and gaps. A name of up to 8 bytes is not touched. With `--font-file` the call that lists the installed fonts first loads that file as a private font
   (`AddFontResourceExA`, `FR_PRIVATE`: for the game process only), so the player installs nothing; the
   file goes next to the exe. The hooks are found by their exact bytes (the build of `MonochromeWizard.exe`
   with the 2,117,632-byte size): another build is refused, not guessed at. The original is never

@@ -1375,7 +1375,8 @@ def fake_exe(enum_calls=2, overlay=b'', imports=('LoadLibraryA', 'GetProcAddress
         slots[name] = base + idata_va + 0x200 + 4 * i
         name_off += 2 + len(name) + 1 + 1
     if hooks:
-        for va, b in ((exepatch.HOOK1, exepatch.HOOK1_BYTES), (exepatch.HOOK2, exepatch.HOOK2_BYTES)):
+        for va, b in ((exepatch.HOOK1, exepatch.HOOK1_BYTES), (exepatch.HOOK2, exepatch.HOOK2_BYTES),
+                      (exepatch.HOOK4, exepatch.HOOK4_BYTES)):
             o = raw_text + va - base - text_va
             img[o:o + len(b)] = b
     sites = []
@@ -1857,6 +1858,90 @@ class CenterHookTests(HookEmulationTests):
     def test_the_marker_needs_a_width(self):
         with self.assertRaises(exepatch.PatchError):
             exepatch.patch(fake_exe()[0], self.single, {0x82A0: 368}, marker=self.MARKER)
+
+
+class NameFixTests(HookEmulationTests):
+    """The speaker-name box. The engine draws a name in a cell 23 wide and 24 high; from 9 bytes on it squeezes the
+    cell to 184 / bytes wide (not under 16) and starts the name 6 * (22 - cell) pixels further right. exepatch puts
+    the name back at the start (x - 6 * (22 - cell)) and draws it in the full cell, narrowed only when its real
+    width passes the limit (exepatch.NAME_WIDTH, 208 px). Everything of HookEmulationTests must still hold with this compiled in."""
+    ENGINE = {9: (20, 14), 10: (18, 26), 11: (16, 38), 12: (16, 38), 16: (16, 38)}     # bytes -> (cell, x the engine asks for)
+
+    def setUp(self):
+        super().setUp()
+        self.base = min(self.labels.values())                                          # the section starts with the first routine
+        self.namecx = self.base + exepatch.SCR + 36
+
+    def name(self, text, cx, x, cy=24, font=None, flag=0, y=12):
+        self.cpu.wr(exepatch.CELL_X, cx)
+        self.cpu.wr(exepatch.CELL_Y, cy)
+        return self.draw(text, x, y, flag, font=font)
+
+    def test_a_squeezed_name_starts_where_a_short_one_does(self):
+        for n, (cx, x) in self.ENGINE.items():
+            self.assertEqual(self.name(b'a' * n, cx, x), 2, n)
+            self.assertEqual(self.cpu.rd(self.namecx), 23, n)                   # it fits: drawn in the full cell
+
+    def test_every_pass_of_the_name_is_moved_alike(self):
+        for (dx, flag), dy in zip(self.PASSES, self.DY):
+            self.assertEqual(self.name(b'a' * 12, 16, 38 + dx, flag=flag, y=12 + dy), 2 + dx)
+
+    def test_a_name_that_the_engine_left_alone_is_not_touched(self):
+        self.assertEqual(self.name(b'a' * 8, 23, 2), 2)
+        self.assertEqual(self.cpu.rd(self.namecx), 0)
+
+    def test_a_name_wider_than_the_limit_gets_a_narrower_cell(self):
+        # a is 184 sixteenths at cell 23, 192 in the name's 24 high cell: 25 of them are 300 px
+        self.assertEqual(self.name(b'a' * 25, 16, 38), 2)
+        self.assertEqual(self.cpu.rd(self.namecx), 23 * exepatch.NAME_WIDTH * 16 // (25 * 192))
+        self.name(b'a' * 60, 16, 38)
+        self.assertEqual(self.cpu.rd(self.namecx), exepatch.NAME_MIN_CX)            # but never thinner than that
+
+    def test_only_the_name_cell_and_the_vn_font_are_touched(self):
+        self.assertEqual(self.name(b'a' * 12, 16, 38, cy=23), 38)                   # another style
+        self.assertEqual(self.cpu.rd(self.namecx), 0)
+        self.assertEqual(self.name(b'a' * 12, 16, 38, font=b'MS Mincho'), 38)       # another font
+        self.assertEqual(self.cpu.rd(self.namecx), 0)
+
+    def test_the_override_ends_with_the_string(self):
+        self.name(b'a' * 12, 16, 38)
+        self.assertEqual(self.cpu.rd(self.namecx), 23)
+        self.cpu.wr(exepatch.CELL_Y, 23)
+        self.draw(b'mama', 100, 80, 0)                                              # the next string
+        self.assertEqual(self.cpu.rd(self.namecx), 0)
+
+    def cell(self, namecx):
+        c = self.cpu
+        c.wr(exepatch.CELL_X, 16)
+        c.wr(self.namecx, namecx)
+        c.r['esi'] = 0                                                              # the font slot
+        c.run(self.labels['hook4'], {exepatch.HOOK4_BACK})
+        return c.r['edx']
+
+    def test_hook_4_hands_the_engine_the_name_cell(self):
+        self.assertEqual(self.cell(0), 16)                                          # no override: the table's cell
+        self.assertEqual(self.cell(17), 17)
+
+    def advance(self, namecx):
+        c = self.cpu
+        c.load(self.STR, b'a\0')
+        c.wr(self.namecx, namecx)
+        c.wr(exepatch.CELL_Y, 24)
+        c.r.update(esp=self.STACK, edi=0, ebp=self.STR, eax=11)                     # the engine's own step for the letter
+        c.wr(self.STACK + 0x58, 100)
+        c.run(self.labels['hook2'], {exepatch.HOOK2_BACK})
+        return c.rd(self.STACK + 0x58) - 100
+
+    def test_the_letters_of_a_squeezed_name_are_spaced_by_the_squeezed_cell(self):
+        self.assertEqual(self.advance(0), 12)                                       # 192 sixteenths
+        self.assertEqual(self.advance(23), 12)
+        self.assertEqual(self.advance(17), 9)                                       # 142 sixteenths
+
+    def test_without_a_name_width_the_names_are_left_to_the_engine(self):
+        new, code, labels = exepatch.patch(fake_exe()[0], self.single, self.double, marker=self.MARKER, name_width=0)
+        self.assertNotIn('hook4', labels)
+        self.assertNotIn('namefix', labels)
+        self.assertEqual(exepatch.Pe(new).read(exepatch.HOOK4, 7), exepatch.HOOK4_BYTES)
 
 
 if __name__ == '__main__':
