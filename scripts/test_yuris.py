@@ -1156,8 +1156,31 @@ class NameGlueTests(unittest.TestCase):
             self.assertEqual(self.glue(s), s)
 
 
+class RubyTests(unittest.TestCase):
+    """The engine reads ≪base／reading≫ as furigana and stops with a ruby error when the ／ is missing - which is what
+    a translator's ASCII / turns into (it gets a stand-in letter), so the markup must not reach the script."""
+
+    def test_the_reading_is_dropped_and_the_base_text_stays(self):
+        self.assertEqual(applysheet.flatten_ruby('Đó là ≪lý do/lý do≫ người ta bảo'), ('Đó là lý do người ta bảo', 1))
+        self.assertEqual(applysheet.flatten_ruby('これが≪所以／ゆえん≫だな'), ('これが所以だな', 1))
+        self.assertEqual(applysheet.flatten_ruby('≪a/b≫ và ≪c／d≫'), ('a và c', 2))
+
+    def test_a_pair_without_a_separator_loses_only_its_brackets(self):
+        self.assertEqual(applysheet.flatten_ruby('một ≪lý do≫ nào đó'), ('một lý do nào đó', 1))
+
+    def test_text_without_ruby_is_left_alone(self):
+        for s in ('Xin chào', '«Pháp sư»', 'a / b', ''):
+            self.assertEqual(applysheet.flatten_ruby(s), (s, 0))
+
+    def test_a_bracket_without_its_partner_is_still_found_afterwards(self):
+        text, n = applysheet.flatten_ruby('một ≪lý do nào đó')
+        self.assertEqual(n, 0)
+        self.assertTrue(applysheet.RUBY_BRACKET.search(text))
+        self.assertFalse(applysheet.RUBY_BRACKET.search(applysheet.flatten_ruby('≪a/b≫')[0]))
+
+
 class LineWrapTests(unittest.TestCase):
-    SPACE ='ｱ'                                   # the stand-in the game stores a space as (cp932 0xB1)
+    SPACE ='ｱ'                                  # the stand-in the game stores a space as (cp932 0xB1)
 
     MARK = bytes([0x98, 0xD2]).decode('cp932')    # the blank double-byte marker (cp932 0x98D2)
 

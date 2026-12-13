@@ -55,6 +55,20 @@ LEXED = ('dialogue', 'thought', 'narration', 'choice')   # story categories the 
 # Japanese writes a family name and a given name together, and the game prints them as two codes in a row
 # (\TXSG(101)\TXSG(102) = Tachiki + Karen); a Latin script needs a space between them.
 GLUED_NAMES = re.compile(r'(\\TXSG\(\d+\))(?=\\TXSG\()')
+# Furigana: the engine reads ≪base／reading≫ and draws the reading small above the base (the whole game has one,
+# op: reo1 line 971, ≪所以／ゆえん≫). It insists on the full-width ／ between the two: a translator's ASCII / is a
+# separator the lexer cuts at, so it gets a stand-in letter, and the game stops with "ルビ記述エラーです" (ruby
+# error). A reading above Latin text means nothing, so the markup is dropped and only the base text stays.
+RUBY = re.compile('\u226a([^\u226a\u226b]*)\u226b')
+RUBY_BRACKET = re.compile('[\u226a\u226b]')
+
+
+def flatten_ruby(text):
+    """-> (text with every ≪base／reading≫ reduced to base, how many were reduced)."""
+    def base(m):
+        cut = re.search('[/\uff0f]', m.group(1))
+        return m.group(1)[:cut.start()] if cut else m.group(1)
+    return RUBY.subn(base, text)
 
 
 def separator(c):
@@ -588,6 +602,12 @@ def apply_story(game, tabs, enc, rep, nl, tips_renames, wrapper=None):
             if clean(u.jp) != clean(cell(row, cols, 'jp_text')):
                 rep.add('stale', tab, ln, cat, 'the game line differs from jp_text')
                 continue
+            ruby = 0
+            if u.category in LEXED:
+                vi, ruby = flatten_ruby(vi)
+                if RUBY_BRACKET.search(vi):
+                    rep.add('problem', tab, ln, cat, 'a ≪ or ≫ without its partner: the game would stop with a ruby error')
+                    continue
             new, bad = enc.convert(vi, plain=u.category in NATIVE)
             if bad:
                 rep.add('problem', tab, ln, cat, 'characters Shift-JIS cannot hold: ' + ' '.join(bad))
@@ -627,6 +647,8 @@ def apply_story(game, tabs, enc, rep, nl, tips_renames, wrapper=None):
                 msg = 'drawn by Windows, not by the game font: accents removed (%s)' % new
             if glued:
                 msg = (msg + '; ' if msg else '') + 'two names the game fills in were written together: a space was put between them'
+            if ruby:
+                msg = (msg + '; ' if msg else '') + 'furigana markup (≪text／reading≫) was reduced to its text: the game draws a reading only above Japanese'
             left = enc.separators(new) if u.category in LEXED else []
             if left:
                 rep.cut += 1
