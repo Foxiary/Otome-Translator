@@ -26,7 +26,7 @@ let updateRequest = null;
 // engines/otomate is pinned at; `npm run check` refuses a build where the
 // two differ. Update notices compare the app version with the latest
 // Otome Translator release, not with a new engine commit.
-const SOURCE_COMMIT = '8d1fa50f5eda4bfea02a6b83a856b564393867dc';
+const SOURCE_COMMIT = '361fb12a17d6fcff6729efbadb44ea2c7962070d';
 const engineById = new Map(engines.map(engine => [engine.id, engine]));
 const toolById = new Map(engines.flatMap(engine => engine.tools.map(tool => [tool.id, {engine, tool}])));
 

@@ -20,6 +20,11 @@ code counts as a word of `unknown_px` pixels.
 The game shows at most `max_lines` (3) rows of one text: the BackLog cuts a fourth row off. When the breaks
 the translator typed leave more rows than that, they are dropped for that text (the words flow and a row ends
 only where the frame is reached); if that makes fewer rows it is kept.
+
+With `split` a text that still takes more rows than that is cut into several boxes instead (pages()): the script
+gets one text line per box, each followed by a blank line (the engine waits for a click there), and the speaker is
+named again at the start of every box. The cuts are put where a sentence ends (then at a pause, then at any space),
+with as few boxes as possible, and the first box is filled as far as it goes, so the overflow moves on to the next.
 """
 import json
 import re
@@ -30,9 +35,23 @@ HARD_BREAK = re.compile(r'(\\[rRnN])(?![A-Za-z.])')   # a break the translator w
 LETTER = re.compile(r'[A-Za-z.]')
 FILLED_IN = ('TXSG', 'G', 'G.P')                          # codes that print a name or a number
 
+# splitting a text into boxes (Wrapper.pages): what is cut where, and what each choice costs. A box is worth far more
+# than any of the others, then comes where the cut falls (after a sentence, after a pause such as a comma or "...",
+# or between any two words), then how lopsided the two sides are and how little is left for the last box.
+BOX_COST = 100
+CUT_COST = (0, 12, 25)
+LOPSIDED = 8                                             # cost of a cut that leaves all of the text on one side
+TAIL_COST = ((50, 5), (120, 1))                          # (px, cost): a box of less than that many px is a stray word
+MAX_BOXES = 4
+SENTENCE_END = '.?!…'
+PAUSE = ',;:―'
+CLOSER = '”’)»」』）'
+PAIRS = (('“', '”'), ('‘', '’'), ('(', ')'), ('«', '»'))
+
 
 class Wrapper:
-    def __init__(self, widths_path, space, grid_px=781, prop_px=759, unknown_px=88, max_lines=3):
+    def __init__(self, widths_path, space, grid_px=781, prop_px=759, unknown_px=88, max_lines=3, split=False,
+                 sentence_end=SENTENCE_END, pause=PAUSE, closer=CLOSER, pairs=PAIRS):
         with open(widths_path, encoding='utf-8') as f:
             w = json.load(f)
         self.ref = w.get('ref', 23)
@@ -52,6 +71,10 @@ class Wrapper:
         self.flattened = 0                # texts whose typed breaks were dropped to get under max_lines
         self.overlong = 0                 # texts still longer than max_lines after that
         self.reflowed = 0                 # texts that lost a typed break which followed a stretch that already wrapped
+        self.split = split                # cut a text that still takes more than max_lines rows into several boxes
+        self.sentence_end, self.pause, self.closer, self.pairs = sentence_end, pause, closer, pairs   # as the game stores them
+        self.paged = 0                    # texts cut into boxes
+        self.boxes_added = 0              # boxes beyond the first, over all those texts
 
     def key(self, ch):
         raw = ch.encode('cp932')
@@ -149,6 +172,81 @@ class Wrapper:
         if self.max_lines and self.rows(out) > self.max_lines:
             self.overlong += 1
         return out
+
+    def pages(self, text, indent=0, tail=0, wide=False):
+        """[the text of each box] with the breaks put in. One box, as wrap() gives it, unless `split` is on and the text
+        still takes more than max_lines rows after wrap() has done what it can: then it is cut into as few boxes as
+        possible (see the module doc), each wrapped on its own. The typed breaks of such a text are dropped first (the
+        words flow). A text that cannot be cut so every box fits stays one box and is counted as overlong."""
+        if not (self.split and self.max_lines):
+            return [self.wrap(text, indent, tail, wide)]
+        saved = (self.breaks, self.flattened, self.overlong, self.reflowed)
+        out = self.wrap(text, indent, tail, wide)
+        if self.rows(out) <= self.max_lines:
+            return [out]
+        self.breaks, self.flattened, self.overlong, self.reflowed = saved
+        plan = self.plan(self.unbreak(text), indent, tail, wide, MAX_BOXES - 1)
+        if plan is None:
+            return [self.wrap(text, indent, tail, wide)]
+        self.paged += 1
+        self.boxes_added += len(plan[1]) - 1
+        return [self._wrap(box, indent, tail, wide) for box in plan[1]]
+
+    def fits(self, text, indent, tail, wide):
+        before = self.breaks
+        n = self.rows(self._wrap(text, indent, tail, wide))
+        self.breaks = before
+        return n <= self.max_lines
+
+    def cut_points(self, text):
+        """[(kind, index)] of the spaces a text may be cut at: 0 after the end of a sentence (. ? ! and what closes a quote
+        after it), 1 after a pause (a comma, "...", a dash), 2 any other. Never at the very start or end."""
+        out = []
+        for i, ch in enumerate(text):
+            if ch != self.space or i == 0 or i == len(text) - 1:
+                continue
+            j = i - 1
+            while j >= 0 and text[j] in self.closer:
+                j -= 1
+            if j < 0 or text[j] == self.space:
+                continue
+            c = text[j]
+            if c in self.sentence_end:
+                dots = c == '…' or (c == '.' and j > 0 and text[j - 1] in '.…')       # an ellipsis is only a pause
+                out.append((1 if dots else 0, i))
+            else:
+                out.append((1 if c in self.pause else 2, i))
+        return out
+
+    def cut(self, text, i):
+        """(head, rest) of a text cut at the space i. A quote or bracket the head leaves open is closed at its end and
+        opened again at the start of the rest, so each box holds its own."""
+        head, rest = text[:i].rstrip(self.space), text[i:].lstrip(self.space)
+        for op, cl in self.pairs:
+            if head.count(op) > head.count(cl):
+                head, rest = head + cl, op + rest
+        return head, rest
+
+    def plan(self, text, indent, tail, wide, depth):
+        """(cost, [box texts]) for the cheapest way to show text in boxes that each fit max_lines rows, or None."""
+        if self.fits(text, indent, tail, wide):
+            return 0, [text]
+        if depth == 0:
+            return None
+        best = None
+        for kind, i in self.cut_points(text):
+            head, rest = self.cut(text, i)
+            if not self.fits(head, indent, tail, wide):
+                break                                     # a longer head takes at least as many rows
+            sub = self.plan(rest, indent, tail, wide, depth - 1)
+            if sub is None:
+                continue
+            h, t = self.width(head, self.ref), self.width(rest, self.ref)
+            stray = next((c for limit, c in TAIL_COST if len(sub[1]) == 1 and t < limit), 0)
+            cost = BOX_COST + CUT_COST[kind] + round(LOPSIDED * abs(h - t) / (h + t)) + stray + sub[0]
+            if best is None or cost <= best[0]:          # on a tie the later cut wins: the first box is the fuller
+                best = (cost, [head] + sub[1])
+        return best
 
     def _wrap(self, text, indent=0, tail=0, wide=False):
         """text with a \\r put before the space that ends each line. indent: px the engine leaves at the left

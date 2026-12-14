@@ -426,6 +426,46 @@ class RoundTrip(unittest.TestCase):
         orig = ypf.Ypf(os.path.join(self.game, DATA, 'pac', 'ysbin.ypf'))
         self.assertEqual(orig.read(orig.by_name['ysbin\\yst00004.ybn']), YSBIN['ysbin\\yst00004.ybn'])
 
+    def test_split_long_shows_a_text_that_takes_too_many_rows_in_two_boxes(self):
+        widths = os.path.join(self.tmp, 'w.json')
+        single = {c: 160 for c in list(range(0x41, 0x5B)) + list(range(0x61, 0x7B))}       # every letter 10 px, the space 5
+        single[0x20] = 80
+        widths_json(widths, single, {}, blank=[0x20])
+        sentence = ' '.join(['abcde'] * 9 + ['abcde.'])                                   # about a row
+        long = ' '.join([sentence] * 5)                                                   # about five rows: the game shows three
+        fill(self.sheet, self.filled, {('op1', 'line_no', 4): {'vi_text': long},
+                                       ('op1', 'line_no', 5): {'vi_text': 'An inner voice'},
+                                       ('op1', 'line_no', 6): {'vi_text': 'Narration here.'}})
+        report = os.path.join(self.tmp, 'report.csv')
+        # without the option the text stays one line (and is reported as too long)
+        code, text, out = self.apply('--wrap', widths, '--report', report)
+        self.assertEqual(code, 0, text)
+        self.assertNotIn('shown in more than one box', text)
+        arc = ypf.Ypf(os.path.join(out, DATA, 'pac', 'scenario.ypf'))
+        s = arc.read(arc.by_name['scenario\\op1.txt']).decode('cp932').split('\r\n')
+        self.assertEqual(len(s), len(SCENARIO['scenario\\op1.txt'].split('\r\n')))
+        self.assertIn('takes 5 rows', read_text(report, 'utf-8-sig'))
+        shutil.rmtree(out)
+        code, text, out = self.apply('--wrap', widths, '--split-long', '--report', report)
+        self.assertEqual(code, 0, text)
+        self.assertIn('texts shown in more than one box: 1 (1 boxes added', text)
+        self.assertIn('verified', text)
+        arc = ypf.Ypf(os.path.join(out, DATA, 'pac', 'scenario.ypf'))
+        s = arc.read(arc.by_name['scenario\\op1.txt']).decode('cp932').split('\r\n')
+        # one text line per box, a blank line after each, the speaker and the opening bracket written again
+        self.assertTrue(s[3].startswith('ウィリアム「') and s[3].endswith('.」'), s[3])
+        self.assertEqual(s[4], '')
+        self.assertTrue(s[5].startswith('ウィリアム「') and s[5].endswith('.」'), s[5])
+        for line in (s[3], s[5]):
+            self.assertLessEqual(line.count('\\r') + 1, 3, line)
+        self.assertEqual((s[3][6:-1] + ' ' + s[5][6:-1]).replace('\\r ', ' ').replace('\\r', ''), long)
+        # everything below moved down by two lines and still reads back as the translation
+        orig = SCENARIO['scenario\\op1.txt'].split('\r\n')
+        self.assertEqual(s[6], 'ウィリアム（An inner voice）')
+        self.assertEqual(s[7], 'Narration here.')
+        self.assertEqual(s[8:], orig[6:])
+        self.assertIn('split,op1,4,dialogue,too long for 3 rows: shown in 2 boxes', read_text(report, 'utf-8-sig'))
+
     def test_dry_run_writes_nothing(self):
         fill(self.sheet, self.filled, {('op1', 'line_no', 6): {'vi_text': 'Narration here.'}})
         code, text, out = self.apply(apply=False)
@@ -1375,6 +1415,86 @@ class LineWrapTests(unittest.TestCase):
         kept = 'abcd' + '\\r' + mk + 'abcd'
         self.assertEqual(w.wrap(kept, 0, 0, True), kept)
         self.assertEqual(w.reflowed, 1)
+
+    # ---- a text that takes more rows than the game shows is cut into boxes (pages)
+    def split_wrapper(self, **kw):
+        kw.setdefault('grid_px', 140)                 # (a row that follows a break starts with a joiner, 11 px on the grid)
+        kw.setdefault('prop_px', 100)                 # two 4-letter words fit on a row; a box holds three rows
+        return self.wrapper(split=True, **kw)
+
+    def sentence(self, n, end='.'):
+        return self.SPACE.join(['abcd'] * n) + end        # n words, the last carrying the full stop
+
+    def rows_of(self, w, box):
+        return w.rows(box)
+
+    def test_a_text_that_fits_stays_one_box_and_without_the_option_nothing_is_cut(self):
+        w = self.split_wrapper()
+        text = self.SPACE.join(['abcd'] * 6)                              # three rows: the most the game shows
+        self.assertEqual(w.pages(text), [w.wrap(text)])
+        self.assertEqual((w.paged, w.boxes_added), (0, 0))
+        long = self.SPACE.join(['abcd'] * 8)                              # four rows
+        off = self.wrapper(grid_px=120, prop_px=100)
+        self.assertEqual(len(off.pages(long)), 1)                         # as before: one box, reported as overlong
+        self.assertEqual(off.overlong, 1)
+
+    def test_a_long_text_is_cut_where_a_sentence_ends_and_the_overflow_moves_on_to_the_next_box(self):
+        w = self.split_wrapper()
+        text = self.sentence(4) + self.SPACE + self.sentence(4)           # two rows + two rows
+        boxes = w.pages(text)
+        self.assertEqual(len(boxes), 2)
+        self.assertTrue(all(w.rows(b) <= 3 for b in boxes), boxes)
+        self.assertEqual([b.replace('\\r', '').replace(self.SPACE, '') for b in boxes], ['abcd' * 3 + 'abcd.'] * 2)
+        self.assertEqual((w.paged, w.boxes_added, w.overlong), (1, 1, 0))
+        # no space is left at the cut: the next box starts with its first word
+        self.assertTrue(boxes[1].startswith('abcd'))
+
+    def test_the_first_box_is_filled_as_far_as_it_goes_when_two_cuts_cost_the_same(self):
+        w = self.split_wrapper()
+        # sentences of 4, 2 and 4 words: 2 + 1 + 2 rows. Cut after the first: 2 | 3 rows, after the second: 3 | 2 rows
+        text = self.SPACE.join([self.sentence(4), self.sentence(2), self.sentence(4)])
+        boxes = w.pages(text)
+        self.assertEqual([w.rows(b) for b in boxes], [3, 2])
+
+    def test_a_sentence_end_wins_over_a_comma_and_a_comma_over_any_other_space(self):
+        w = self.split_wrapper()
+        comma = ','
+        # one 8-word sentence with a comma after its 4th word: cut there
+        text = self.SPACE.join(['abcd'] * 3) + self.SPACE + 'abcd' + comma + self.SPACE + self.SPACE.join(['abcd'] * 4)
+        boxes = w.pages(text)
+        self.assertEqual(len(boxes), 2)
+        self.assertTrue(boxes[0].endswith('abcd' + comma), boxes)
+        # no comma either: cut in the middle, not after one stray word
+        plain = w.pages(self.SPACE.join(['abcd'] * 8))
+        self.assertEqual([w.rows(b) for b in plain], [2, 2])
+
+    def test_the_text_a_quote_leaves_open_is_closed_and_opened_again_in_the_next_box(self):
+        w = self.split_wrapper()
+        q = '\u201c' + self.SPACE.join(['abcd'] * 3) + '.' + self.SPACE + self.SPACE.join(['abcd'] * 4) + '.\u201d'
+        a, b = w.pages(q.replace('\u201c', '\u201c', 1).replace('.\u201d', '.\u201d'))
+        self.assertTrue(a.startswith('\u201c') and a.endswith('\u201d'), a)
+        self.assertTrue(b.startswith('\u201c') and b.endswith('\u201d'), b)
+        self.assertEqual(sum(x.count('\u201c') for x in (a, b)), sum(x.count('\u201d') for x in (a, b)))
+
+    def test_typed_breaks_are_dropped_in_a_text_that_is_cut_and_a_quoted_text_goes_on_with_the_blank_marker(self):
+        w = self.split_wrapper(marker=True, grid_px=130)
+        mk, sp = self.MARK, self.SPACE
+        typed = ('\\r' + mk).join([self.sentence(2)] * 4)                 # four typed rows
+        boxes = w.pages(typed, 0, 0, True)
+        self.assertEqual(len(boxes), 2)
+        self.assertTrue(all(w.rows(b) <= 3 for b in boxes), boxes)
+        for b in boxes:
+            self.assertFalse(b.startswith(mk) or b.startswith(sp), b)         # a box starts with a word
+
+    def test_a_very_long_text_takes_as_many_boxes_as_it_needs_up_to_four(self):
+        w = self.split_wrapper()
+        boxes = w.pages(self.SPACE.join([self.sentence(4)] * 5))          # ten rows
+        self.assertEqual(len(boxes), 4)
+        self.assertTrue(all(w.rows(b) <= 3 for b in boxes), boxes)
+        self.assertEqual(w.boxes_added, 3)
+        # sixteen rows: more than four boxes could hold, so it stays one box and is reported as overlong
+        boxes = w.pages(self.SPACE.join([self.sentence(4)] * 8))
+        self.assertEqual((len(boxes), w.overlong, w.paged), (1, 1, 1))
 
 
 def fake_exe(enum_calls=2, overlay=b'', imports=('LoadLibraryA', 'GetProcAddress', 'EnumFontFamiliesExA'), hooks=True):

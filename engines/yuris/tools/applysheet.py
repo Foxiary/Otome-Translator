@@ -706,7 +706,8 @@ def apply_story(game, tabs, enc, rep, nl, tips_renames, wrapper=None):
     names_sorted = sorted(ysheet.load_names(game), key=len, reverse=True)
     scripts = {scr: (path, text) for scr, path, text in game.story_scripts()}
     edits = {path: collections.defaultdict(list) for path, _ in scripts.values()}
-    expect = []           # (path, line_no, category, text, k)
+    expect = []           # (path, line_no, category, text, k, box): box n of a split text is n * 2 lines further down
+    added = collections.defaultdict(dict)   # path -> {line_no: lines a split text adds below it}
     input_defaults = {}   # variable -> (old, new)
     speaker_vi = collections.defaultdict(set)
     for tab, (cols, rows) in tabs.items():
@@ -799,15 +800,27 @@ def apply_story(game, tabs, enc, rep, nl, tips_renames, wrapper=None):
                     ' '.join(repr(c) for c in left))
             if u.bracket and new.endswith(ysheet.CLOSE[u.bracket]):
                 msg = (msg + '; ' if msg else '') + 'ends with the closing bracket (it is added automatically)'
+            boxes = [new]
             if wrapper and u.category in ('dialogue', 'thought', 'narration'):
                 # a quoted line is indented under its opening bracket, and the closing bracket is added after the text
                 ind = len(u.bracket.encode('cp932')) * 11 if u.bracket else 0
-                new = wrapper.wrap(new, ind, ind, wide)
-                if wrapper.max_lines and wrapper.rows(new) > wrapper.max_lines:
+                boxes = wrapper.pages(new, ind, ind, wide)
+                new = boxes[0]
+                if len(boxes) > 1:
+                    # one text line per box, each followed by a blank line (the engine waits for a click there); the
+                    # speaker and the opening bracket are written again, so every box is a line of its own
+                    close = ysheet.CLOSE[u.bracket] if u.bracket and line[b:b + 1] == ysheet.CLOSE[u.bracket] else ''
+                    eol = lines[ln - 1][len(line):] + '\n'
+                    new = (close + eol + eol + line[:a]).join(boxes)
+                    added[path][ln] = 2 * (len(boxes) - 1)
+                    rep.add('split', tab, ln, cat, 'too long for %d rows: shown in %d boxes (%s rows)' % (
+                        wrapper.max_lines, len(boxes), '+'.join(str(wrapper.rows(x)) for x in boxes)))
+                elif wrapper.max_lines and wrapper.rows(new) > wrapper.max_lines:
                     msg = (msg + '; ' if msg else '') + 'takes %d rows: the game shows %d (the BackLog cuts the rest off)' % (
                         wrapper.rows(new), wrapper.max_lines)
             edits[path][ln].append((a, b, new))
-            expect.append((path, ln, cat, new, k))
+            expect.append((path, ln, cat, boxes[0], k, 0))
+            expect.extend((path, ln, cat, box, 0, n) for n, box in enumerate(boxes[1:], 1))
             if u.category == 'input_default':
                 input_defaults[u.var] = (u.jp, new)
             rep.add('applied', tab, ln, cat)
@@ -832,7 +845,10 @@ def apply_story(game, tabs, enc, rep, nl, tips_renames, wrapper=None):
                 if var in input_defaults and s[a:b] == input_defaults[var][0]:
                     edits[path][ln].append((a, b, input_defaults[var][1]))
                     refs['GO.SG.IF'] += 1
-    return scripts, edits, expect, speaker_vi, refs
+    # a text that was split pushes every line below it down: the expectations name the lines of the script as written
+    shifted = [(path, ln + sum(v for l, v in added[path].items() if l < ln) + 2 * n, cat, text, k)
+               for path, ln, cat, text, k, n in expect]
+    return scripts, edits, shifted, speaker_vi, refs
 
 
 def build_story(game, scripts, edits, rep):
@@ -1065,6 +1081,9 @@ def main(argv=None):
     ap.add_argument('--wrap-prop-px', type=int, default=759, help='with --wrap: the widest a line may be drawn, with real letter widths (default 759)')
     ap.add_argument('--wrap-max-lines', type=int, default=3, help='with --wrap: rows the game shows of one text (default 3; 0 = no limit). '
                     'A text that takes more has the breaks the translator typed dropped, so a row ends only where the frame is reached')
+    ap.add_argument('--split-long', action='store_true', help='with --wrap: a text that still takes more than --wrap-max-lines rows is shown in two or '
+                    'more boxes instead of being cut off: its line in the script becomes one line per box, each followed by a blank line, '
+                    'the speaker written again; the cuts fall after a sentence where possible, and the first box is filled as far as it goes')
     ap.add_argument('--glossary-pitch', type=int, default=10, help='with --wrap: the step the glossary window takes for every character of '
                     'a description, in px (the game has 18, one kanji; default 10, between half the font size and 1.5 times half of it)')
     ap.add_argument('--glossary-range', type=int, default=680, help='with --wrap: the width of a description\'s text buffer (the game has 600). '
@@ -1095,9 +1114,14 @@ def main(argv=None):
     tabs = read_sheet(a.sheet)
     ybn = Ybn(game)
 
+    if a.split_long and not (a.wrap and a.wrap_max_lines):
+        ap.error('--split-long needs --wrap and a --wrap-max-lines above 0')
     wrapper = None
     if a.wrap:
-        wrapper = linewrap.Wrapper(a.wrap, enc.map.get(' ', ' '), a.wrap_grid_px, a.wrap_prop_px, max_lines=a.wrap_max_lines)
+        stored = lambda chars: ''.join(enc.map.get(c, c) for c in chars)       # how the game holds punctuation and quotes
+        wrapper = linewrap.Wrapper(a.wrap, enc.map.get(' ', ' '), a.wrap_grid_px, a.wrap_prop_px, max_lines=a.wrap_max_lines,
+                                   split=a.split_long, sentence_end=stored(linewrap.SENTENCE_END), pause=stored(linewrap.PAUSE),
+                                   closer=stored(linewrap.CLOSER), pairs=tuple((stored(o), stored(c)) for o, c in linewrap.PAIRS))
     fit, gloss = None, {}
     if wrapper and not a.no_glossary_fit:
         size = glossary_size(ybn)
@@ -1183,6 +1207,8 @@ def main(argv=None):
         if wrapper.max_lines:
             print('texts that took more than %d rows: typed breaks dropped in %d, still too long in %d (see the report)' % (
                 wrapper.max_lines, wrapper.flattened, wrapper.overlong))
+            if wrapper.split:
+                print('texts shown in more than one box: %d (%d boxes added, see "split" in the report)' % (wrapper.paged, wrapper.boxes_added))
         if wrapper.marker:
             print('choices started with the centring marker: %d' % wrapper.marked)
         if fit:
