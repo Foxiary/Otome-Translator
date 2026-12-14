@@ -9,8 +9,17 @@ cgsys.ypf with those pictures replaced:
     list and scene recall screens (TITLES below)
   - cgsys\\title\\btn_*_bt3 : the red Japanese line of the five title menu buttons (3 states each)
   - cgsys\\title\\back : the subtitle under the logo
+  - cgsys\\menu\\btn_*_bt3 and btn_*_na : the white Japanese line of the eight in-game menu buttons
+    (save, load, backlog, config, glossary, next / previous choice, back to title)
+  - cgsys\\extra\\exmode\\btn_*_bt3 : the white Japanese line of the three Extra screen buttons (gallery,
+    ending list, scene recall)
+  - cgsys\\saveload\\btn_end_bt3, btn_rpmode_bt3, btn_title_bt3 : the small blue buttons along the bottom of
+    the save / load screen
 
-Not covered: the opening logo movie, the confirm dialogs, the in-game quick menu, "no data" thumbnails.
+  - cgsys\\confirm\\dialog_*.png : the question of the 8 confirm dialogs (quit, back to title, back / on to a
+    choice, delete a save, quick save, quick load, reset settings); the Yes / No buttons stay English
+
+Not covered: the opening logo movie, "no data" thumbnails.
 
     python uiimages.py --pac "<original game>/ゲームデータ/pac/cgsys.ypf" --font Tinos-Regular.ttf --out cgsys.ypf
 
@@ -119,6 +128,89 @@ SUB_INK_MAX = 125              # on the painting, luminance below this is ink
 SUB_COAT_UP = (287, 0.72)      # the coat's left edge is a V pointing left (tip near x 268, y 233): above the
 SUB_COAT_DOWN = (280, 0.72)    # tip x = 287 - 0.72 * (y - 207), below it x = 280 + 0.72 * (y - 250)
 SUB_HALO_MIN = 38              # over the coat (lum ~27), anything brighter is halo, glow or ink
+
+# In-game menu (the eight buttons laid over the picture when the player opens the menu). Every
+# btn_*_bt3.png is 3 states (normal, over, pressed) of 220 x 62 side by side, btn_*_na.png is the one-frame
+# disabled look (the same picture at alpha 128). The white Japanese line (rows 13-28) lies over a smooth
+# vertical gradient with nothing else in it; the gold English name from row 35 on is kept.
+MENU_PREFIX = 'cgsys' + BS + 'menu' + BS
+MENU_BUTTONS = {
+    'save': 'Lưu game',                        # セーブ
+    'load': 'Tải game',                        # ロード
+    'backlog': 'Lịch sử hội thoại',            # バックログ
+    'config': 'Cài đặt game',                  # ゲーム設定
+    'tips': 'Thuật ngữ',                       # 用語解説
+    'nextsel': 'Đến lựa chọn tiếp theo',       # 次の選択肢に移動
+    'prevsel': 'Đến lựa chọn trước',           # 前の選択肢に移動
+    'title': 'Về màn hình tiêu đề',            # タイトル画面に戻る
+}
+MENU_FRAME_W = 220
+MENU_BAND = (10, 33)           # rows that may hold the Japanese line or its shadow
+MENU_REF_COLS = (24, 30, 192, 197)   # columns the line never reaches (x 32-187 at the widest): the clean gradient
+MENU_CX = 110                  # centre of the Japanese line and of the English name
+MENU_BASELINE = 27             # the Japanese glyphs span rows 13-28
+MENU_SIZE = 17
+MENU_MIN_SIZE = 13
+MENU_MAX_W = 156               # as wide as タイトル画面に戻る
+MENU_BOOST = 1.3               # a thin serif at 17 px: make the strokes heavier
+MENU_SHADOW = 0.6              # opacity of the soft dark shadow one pixel down and right
+
+# Extra screen: the three big buttons (gallery, ending list, scene recall) are the same kind of picture as
+# the in-game menu buttons (3 states of 220 x 62, white Japanese line over a gradient, gold English name).
+EXTRA_PREFIX = 'cgsys' + BS + 'extra' + BS + 'exmode' + BS
+EXTRA_BUTTONS = {
+    'btn_cgmode_bt3.png': 'Thư viện',            # ギャラリー (same word as the gallery's title)
+    'btn_endmode_bt3.png': 'Kết thúc',           # エンディング
+    'btn_rpmode_bt3.png': 'Hồi tưởng cảnh',      # イベント回想
+}
+
+# Save / Load screen: three small light-blue buttons along the bottom. Every picture is 3 states (normal,
+# over, disabled) of 51 x 24 side by side with a bold dark-blue Japanese label. The face is a smooth gradient
+# whose blue channel is 255 everywhere except under the ink, so that tells the letters from the face.
+SMALL_PREFIX = 'cgsys' + BS + 'saveload' + BS
+SMALL_BUTTONS = {
+    'btn_end_bt3.png': 'Thoát',                  # 終了
+    'btn_rpmode_bt3.png': 'Hồi tưởng',           # 回想メニュー
+    'btn_title_bt3.png': 'Tiêu đề',              # タイトル画面
+}
+SMALL_FRAME_W = 51
+SMALL_BOX = (2, 48, 3, 20)     # x0, x1, y0, y1: where the label can be (ink spans x 2-47, rows 6-17; the outline is outside)
+SMALL_BASELINE = 15
+SMALL_SIZE = 12
+SMALL_MIN_SIZE = 8
+SMALL_MAX_W = 45               # nearly as wide as 回想メニュー
+SMALL_STROKE = 0.5             # the Japanese is bold; grow a regular serif by this many px all round
+SMALL_BLUE_MAX = 251           # face pixels have blue 255; anything below is ink or its soft edge
+
+# Confirm dialogs, cgsys\confirm\dialog_*.png: 1024 x 576 pictures, a dark band with one white line of text in
+# the middle (kana and kanji, or English for Quick Save / Quick Load) over a small ornament, and the Yes / No
+# buttons (English, kept) are separate pictures. The eight pictures are the same band and ornament with a
+# different line, so the text-free band is rebuilt from them: the line casts a soft shadow that only ever
+# raises a pixel's alpha (the white strokes raise it most), so the picture with the lowest alpha at a pixel is
+# the one that has no text or shadow there. The band rows of every picture are replaced by that, and the
+# Vietnamese line is drawn in the same place as the old one: baseline 230, centred on x 511.5 (where the
+# originals are centred). A second, smaller piece of text goes behind the first on the same baseline (the
+# "(既読のみ)" of the jump question).
+# dialog_cfginit.png says "Quick Save?" in the original (a copy of dialog_qsave.png that was never redrawn), but
+# the scripts show it for ES.CONFIGINITCONF.DIALOG, "reset the settings", so it gets that question.
+DIALOGS = {
+    'dialog_end.png': ('Thoát game?', None),                                           # ゲームを終了しますか？
+    'dialog_title.png': ('Trở về màn hình tiêu đề?', None),                            # タイトル画面に戻りますか？
+    'dialog_prevsel.png': ('Quay lại lựa chọn trước?', None),                          # 前の選択肢に戻りますか？
+    'dialog_nextsel.png': ('Nhảy đến lựa chọn tiếp theo?', '(chỉ phần đã đọc)'),       # 次の選択肢にジャンプしますか？（既読のみ）
+    'dialog_savedelete.png': ('Xóa dữ liệu lưu này?', None),                           # このセーブデータを削除しますか？
+    'dialog_qsave.png': ('Lưu nhanh?', None),                                          # Quick Save?
+    'dialog_qload.png': ('Tải nhanh?', None),                                          # Quick Load?
+    'dialog_cfginit.png': ('Khôi phục cài đặt mặc định?', None),                       # (Quick Save?) settings reset
+}
+DLG_BAND = (195, 250)          # rows the line and its shadow can be in (the pictures agree outside them)
+DLG_BASELINE = 230
+DLG_CENTER = 511.5
+DLG_SIZE = 34                  # Latin cap height 23 px, like the originals' "Quick Save?"
+DLG_MIN = 24
+DLG_NOTE_SIZE = 21             # the small "(...)" after the question
+DLG_NOTE_GAP = 9
+DLG_MAX_W = 760
 
 SS = 4                 # supersampling for the text
 THRESH = 70            # panel texture never exceeds 60; text is white
@@ -278,6 +370,86 @@ def build_button(png_bytes, text, font_path, report, name):
     return out
 
 
+def blend(frame, cov, x, y, color, strength=1.0):
+    """Mix a colour into the RGB of frame (h, w, 4 floats, edited in place) through the coverage cov
+    (0..1) with its top-left at (x, y). The alpha channel is left alone, so the half-transparent
+    disabled picture stays half-transparent."""
+    h, w = cov.shape
+    fh, fw = frame.shape[:2]
+    cx0, cy0 = max(0, -x), max(0, -y)                    # the layer's padding may stick out of the frame
+    cx1, cy1 = min(w, fw - x), min(h, fh - y)
+    if cx0 >= cx1 or cy0 >= cy1:
+        return
+    reg = frame[y + cy0:y + cy1, x + cx0:x + cx1, :3]
+    c = (cov[cy0:cy1, cx0:cx1] * strength)[..., None]
+    reg[:] = reg * (1.0 - c) + np.array(color, float) * c
+
+
+def build_menu_button(png_bytes, text, font_path, report, name):
+    img = Image.open(io.BytesIO(png_bytes)).convert('RGBA')
+    a = np.array(img).astype(float)
+    y0, y1 = MENU_BAND
+    lx0, lx1, rx0, rx1 = MENU_REF_COLS
+    size = fit_size(text, MENU_MAX_W, font_path, MENU_SIZE, MENU_MIN_SIZE)
+    width = text_width(text, size, font_path)
+    alpha, ox, oy = text_layer(text, size, font_path)
+    cov = np.array(alpha).astype(float) / 255.0
+    shadow = np.array(Image.fromarray(np.array(alpha)).filter(ImageFilter.GaussianBlur(0.8))).astype(float) / 255.0
+    cov = np.clip(cov * MENU_BOOST, 0, 1)
+    x = int(round(MENU_CX - width / 2.0)) - ox
+    y = MENU_BASELINE - oy
+    for f in range(a.shape[1] // MENU_FRAME_W):
+        fr = a[:, f * MENU_FRAME_W:(f + 1) * MENU_FRAME_W]       # a view: edits land in a
+        band = fr[y0:y1]
+        ref = np.concatenate([band[:, lx0:lx1], band[:, rx0:rx1]], axis=1)
+        if np.abs(ref - ref.mean(axis=1, keepdims=True)).max() > 3:
+            raise SystemExit('%s: the columns %s are not a clean gradient (is this the original picture?)' % (name, MENU_REF_COLS))
+        bg = np.median(ref, axis=1)                              # one colour per row
+        region = band[:, lx0:rx1]
+        fill = np.broadcast_to(bg[:, None, :], region.shape)
+        diff = np.abs(region[..., :3] - fill[..., :3]).max(axis=2) > 2
+        diff = dilate(diff, 1)                                   # the letters and their soft shadow
+        if not diff.any():
+            raise SystemExit('%s frame %d: no Japanese text found' % (name, f))
+        region[diff] = fill[diff]
+        blend(fr, shadow, x + 1, y + 1, (0, 0, 0), MENU_SHADOW)
+        blend(fr, cov, x, y, (255, 255, 255))
+    report.append((name, text, size))
+    return Image.fromarray(np.clip(a + 0.5, 0, 255).astype(np.uint8), 'RGBA')
+
+
+def build_small_button(png_bytes, text, font_path, report, name):
+    img = Image.open(io.BytesIO(png_bytes)).convert('RGBA')
+    a = np.array(img).astype(float)
+    x0, x1, y0, y1 = SMALL_BOX
+    size = fit_size(text, SMALL_MAX_W, font_path, SMALL_SIZE, SMALL_MIN_SIZE)
+    width = text_width(text, size, font_path)
+    stroke = SMALL_STROKE if size >= SMALL_SIZE else SMALL_STROKE / 2     # a shrunk label needs lighter strokes or the letters touch
+    alpha, ox, oy = text_layer(text, size, font_path, stroke=stroke)
+    cov = np.array(alpha).astype(float) / 255.0
+    cx = None
+    for f in range(a.shape[1] // SMALL_FRAME_W):
+        fr = a[:, f * SMALL_FRAME_W:(f + 1) * SMALL_FRAME_W]     # a view: edits land in a
+        sub = fr[y0:y1, x0:x1]
+        ink = sub[..., 2] < SMALL_BLUE_MAX
+        if not ink.any():
+            raise SystemExit('%s frame %d: no Japanese text found' % (name, f))
+        if cx is None:                                           # the first frame is the reference for the centre
+            cols = np.nonzero(ink.any(axis=0))[0]
+            cx = x0 + (cols[0] + cols[-1] + 1) / 2.0
+        L = lum(sub)
+        core = ink & (L <= np.percentile(L[ink], 20))            # the heart of the strokes
+        color = tuple(float(v) for v in sub[core][:, :3].mean(axis=0))
+        m = dilate(ink, 1)
+        work = sub.copy()
+        diffuse(work, m)                                         # the face is smooth: let it flow in
+        sub[m] = work[m]
+        x = int(round(cx - width / 2.0)) - ox
+        blend(fr, cov, x, SMALL_BASELINE - oy, color)
+    report.append((name, text, size))
+    return Image.fromarray(np.clip(a + 0.5, 0, 255).astype(np.uint8), 'RGBA')
+
+
 def build_back(png_bytes, text, font_path, report, name):
     img = Image.open(io.BytesIO(png_bytes)).convert('RGBA')
     a = np.array(img).astype(float)
@@ -400,6 +572,44 @@ def build_titled(png_bytes, text, font_path, report, name):
     return out
 
 
+def dialog_background(arc, by_low):
+    """The text-free band (rows DLG_BAND, uint8 RGBA) of the confirm dialogs, see DIALOGS. Refuses
+    pictures that differ outside the band: then they are not the originals this was written for."""
+    y0, y1 = DLG_BAND
+    pics = []
+    for fname in DIALOGS:
+        e = by_low[('cgsys' + BS + 'confirm' + BS + fname).lower()]
+        pics.append(np.array(Image.open(io.BytesIO(arc.read(e))).convert('RGBA')))
+    stack = np.stack(pics)
+    outside = np.concatenate([stack[:, :y0], stack[:, y1:]], axis=1)
+    if (outside != outside[:1]).any():
+        raise SystemExit('the confirm dialogs differ outside rows %d-%d (not the original cgsys.ypf?)' % (y0, y1))
+    band = stack[:, y0:y1]
+    pick = band[..., 3].argmin(axis=0)                     # the picture with the lowest alpha at each pixel
+    return np.take_along_axis(band, pick[None, ..., None], axis=0)[0]
+
+
+def build_dialog(png_bytes, text, note, bg, font_path, report, name):
+    """A confirm dialog: replace the band that holds its line by the text-free one `bg` and draw `text`
+    (and the smaller `note` after it) in the same place."""
+    img = Image.open(io.BytesIO(png_bytes)).convert('RGBA')
+    a = np.array(img)
+    a[DLG_BAND[0]:DLG_BAND[1]] = bg
+    out = Image.fromarray(a, 'RGBA')
+    note_w = text_width(note, DLG_NOTE_SIZE, font_path) + DLG_NOTE_GAP if note else 0
+    size = DLG_SIZE
+    while size > DLG_MIN and text_width(text, size, font_path) + note_w > DLG_MAX_W:
+        size -= 1
+    width = text_width(text, size, font_path)
+    x = int(round(DLG_CENTER - (width + note_w) / 2.0))
+    paste_text(out, text, x, DLG_BASELINE, size, font_path, shadow=True)
+    report.append((name, text, size))
+    if note:
+        paste_text(out, note, int(round(x + width + DLG_NOTE_GAP)), DLG_BASELINE, DLG_NOTE_SIZE, font_path, shadow=True)
+        report.append((name, note, DLG_NOTE_SIZE))
+    return out
+
+
 def main():
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')   # the console may be cp932
     ap = argparse.ArgumentParser()
@@ -434,8 +644,23 @@ def main():
     for fname, text in BUTTONS.items():
         e = by_low[(TITLE_PREFIX + fname).lower()]
         keep(e, build_button(arc.read(e), text, args.font, report, fname), 'title/' + fname)
+    for key, text in MENU_BUTTONS.items():
+        for suffix in ('_bt3', '_na'):
+            fname = 'btn_%s%s.png' % (key, suffix)
+            e = by_low[(MENU_PREFIX + fname).lower()]
+            keep(e, build_menu_button(arc.read(e), text, args.font, report, 'menu/' + fname), 'menu/' + fname)
+    for fname, text in EXTRA_BUTTONS.items():
+        e = by_low[(EXTRA_PREFIX + fname).lower()]
+        keep(e, build_menu_button(arc.read(e), text, args.font, report, 'exmode/' + fname), 'extra/exmode/' + fname)
+    for fname, text in SMALL_BUTTONS.items():
+        e = by_low[(SMALL_PREFIX + fname).lower()]
+        keep(e, build_small_button(arc.read(e), text, args.font, report, 'saveload/' + fname), 'saveload/' + fname)
     e = by_low[(TITLE_PREFIX + 'back.png').lower()]
     keep(e, build_back(arc.read(e), SUBTITLE, args.font, report, 'title/back.png'), 'title/back.png')
+    dlg_bg = dialog_background(arc, by_low)
+    for fname, (text, note) in DIALOGS.items():
+        e = by_low[('cgsys' + BS + 'confirm' + BS + fname).lower()]
+        keep(e, build_dialog(arc.read(e), text, note, dlg_bg, args.font, report, 'confirm/' + fname), 'confirm/' + fname)
     for r in report:
         print('%-16s size %2d  %s' % (r[0], r[2], r[1]))
     arc.write(args.out, replacements)
