@@ -34,6 +34,7 @@ import unicodedata
 
 from openpyxl import load_workbook
 
+import enginetexts
 import lexfix
 import linewrap
 import ypf
@@ -1057,6 +1058,8 @@ def main(argv=None):
     ap.add_argument('--no-halfwidth', action='store_true', help='with --suggest-map: use kanji only, no half-width katakana')
     ap.add_argument('--font', metavar='NAME', help='face name the game should use instead of "MS Mincho" (a font installed in Windows, plain ASCII)')
     ap.add_argument('--no-lexfix', action='store_true', help="do not extend the game's scenario lexer to read half-width katakana (see lexfix.py)")
+    ap.add_argument('--no-engine-texts', action='store_true', help="leave the engine's own Windows texts in Japanese (tray menu, restore-size question, "
+                    "version box, start-up errors; see enginetexts.py)")
     ap.add_argument('--wrap', metavar='WIDTHS.JSON', help='break story lines between words, with the letter widths buildfont.py --proportional wrote (see linewrap.py)')
     ap.add_argument('--wrap-grid-px', type=int, default=781, help='with --wrap: what the engine fits in a line, in its own 11 px per half-width character (default 781)')
     ap.add_argument('--wrap-prop-px', type=int, default=759, help='with --wrap: the widest a line may be drawn, with real letter widths (default 759)')
@@ -1123,6 +1126,8 @@ def main(argv=None):
     scripts, edits, expect, speaker_vi, refs = apply_story(game, tabs, enc, rep, nl, tips, wrapper)
     apply_names(ybn, tabs, enc, rep, nl, speaker_vi)
     apply_system(ybn, tabs, enc, rep, nl)
+    if not a.no_engine_texts:
+        enginetexts.apply(ybn, rep)
     texts = apply_textfiles(game, tabs, enc, rep)
     if a.font:
         print('font: %d place(s) now name "%s"' % (apply_font(ybn, a.font, rep), a.font))

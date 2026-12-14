@@ -16,6 +16,8 @@ tools/lexfix.py        teaches the game's story lexer to read half-width katakan
 tools/buildfont.py     character map -> the font the patched game needs (.ttf), and with --proportional the letter widths
 tools/exepatch.py      game exe -> exe that spaces letters by their real widths and loads the font file by itself
 tools/linewrap.py      breaks story lines between words (applysheet.py --wrap calls it)
+tools/enginetexts.py   the engine's own Windows texts (tray menu, restore-size question, version box, start-up errors) in English
+                       (applysheet.py calls it; it can also patch a finished ysbin.ypf by itself)
 ```
 
 ## Use
@@ -145,8 +147,16 @@ lose their accents too.
 The title bar of the confirmation dialogs (`確認`) exists only in the compiled scripts, once in every
 script that opens a message box (opcode 10; 9 scripts in Monochrome Wizard). `extractsheet.py` finds
 it and gives it one `confirm_caption` row in the System tab, and `applysheet.py` sets it everywhere.
-Not translated, and not in the sheet: the developer-only "デバッグ機能" dialogs, and the engine's window
-menu (the "restore the original size" question and the version box in `yst00038.ybn`).
+Not translated, and not in the sheet: the developer-only "デバッグ機能" dialogs, the script-error messages and the
+`es.MakeLog` lines, which a player never gets.
+
+**The engine's own Windows texts** are in no sheet tab either; `enginetexts.py` holds them (plain English, like the
+rest of what Windows draws) and `applysheet.py` applies them after the System rows (`--no-engine-texts` skips it):
+the popup menu of the tray icon (`yst00031.ybn`: `終了`, `元のサイズに戻す(&R)`, `閉じる(&C)` -> Exit, &Restore, &Close),
+the "restore the original size?" question and the title of the version box (`yst00038.ybn`), and the three reasons the
+game refuses to start (`yst00037.ybn`: under 65536 colours, no sound, read-only media). Edit `ENGINE_TEXTS` to change a
+wording. A finished `ysbin.ypf` can be patched as it is: `python enginetexts.py --ysbin ysbin.ypf --out new.ypf`
+(it refuses a file whose Japanese is already gone). `scripts/test_yuris_enginetexts.py` tests it.
 
 **The BackLog's line for a choice** (`＜選択肢：` + the text the player picked + `＞`, drawn with the game
 font) is built by an expression in `yst00032.ybn`, so its two pieces are not arguments of their own and
