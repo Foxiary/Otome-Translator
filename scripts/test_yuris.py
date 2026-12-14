@@ -12,6 +12,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1942,6 +1943,211 @@ class NameFixTests(HookEmulationTests):
         self.assertNotIn('hook4', labels)
         self.assertNotIn('namefix', labels)
         self.assertEqual(exepatch.Pe(new).read(exepatch.HOOK4, 7), exepatch.HOOK4_BYTES)
+
+
+def tips_layout_ybn(values):
+    """The glossary window's definition script as the game compiles it: one assignment `@T(91, n) = value` per
+    instruction (opcode 0x35, a variable with two indexes and an integer literal). values: [(n, value)]."""
+    def var(n):
+        return b'V\x03\x00@\x8f\x04B\x01\x00[,\x00\x00B\x01\x00' + bytes([n]) + b')\x01\x00\x00'
+
+    def lit(v):
+        return b'B\x01\x00' + bytes([v]) if v < 128 else b'W\x02\x00' + struct.pack('<H', v)
+    return build_ybn([(0x35, [(0, 1, var(n)), (0, 1, lit(v))]) for n, v in values])
+
+
+TIPS_VALUES = [(31, 552), (32, 124), (71, 20), (72, 20), (35, 600), (43, 400), (44, 64), (61, 18), (62, 18), (63, 18),
+               (64, 30), (21, 9), (33, 300)]
+
+
+def tips_screen_ybn(columns=33, between=2, extra=()):
+    """The start of the glossary screen script: its locals are read from @T(91, n) and `@columns = 33`, the characters
+    a row of a description holds, is typed in (the engine wraps by that count, not by @T(91,35))."""
+    def local(n):
+        return b'H\x03\x00@' + struct.pack('<H', n)
+
+    def tips(n):
+        return b'V\x03\x00@\x8f\x04B\x01\x00[,\x00\x00B\x01\x00' + bytes([n]) + b')\x01\x00\x00'
+
+    def lit(v):
+        return b'B\x01\x00' + bytes([v])
+    rows = [(0x35, [(0, 1, local(0xFD6)), (0, 1, tips(21))]),
+            (0x35, [(0, 1, local(0xFD9)), (0, 1, tips(63))]),
+            (0x35, [(0, 1, local(0xFDA)), (0, 1, tips(64))])]
+    rows += [(0x35, [(0, 1, local(0xFE1 + i)), (0, 1, lit(1 + i))]) for i in range(between)]
+    rows.append((0x35, [(0, 1, local(0xFDC)), (0, 1, lit(columns))]))
+    rows += list(extra)
+    rows.append(call('ES.TIPS.INITREF', 'x'))
+    return build_ybn(rows)
+
+
+class GlossaryLayoutTests(unittest.TestCase):
+    """The glossary window draws a description one character a call, every character a fixed 18 px (文字間隔) further.
+    apply_glossary_layout() changes that step and the widths in the compiled definitions; Wrapper.block() breaks the
+    rows between words."""
+    SPACE = 'ｱ'
+
+    def ybn(self, *screens):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        make_game(tmp)
+        extra = [('ysbin\\yst00099.ybn', tips_layout_ybn(TIPS_VALUES))]
+        extra += [('ysbin\\yst%05d.ybn' % (98 - i), data) for i, data in enumerate(screens)]
+        build_ypf(os.path.join(tmp, DATA, 'pac', 'ysbin.ypf'), list(YSBIN.items()) + extra)
+        return applysheet.Ybn(applysheet.ysheet.Game(tmp))
+
+    def values(self, ybn):
+        script, args = applysheet.tips_layout_args(ybn)
+        return {n: ybn.Y[script].integer(ai) for n, ai in args.items()}
+
+    def test_the_window_values_are_found_by_their_numbers(self):
+        ybn = self.ybn()
+        script, args = applysheet.tips_layout_args(ybn)
+        self.assertEqual(script, 'ysbin\\yst00099.ybn')
+        self.assertEqual(self.values(ybn), dict(TIPS_VALUES))
+
+    def test_a_game_without_the_window_is_reported_and_left_alone(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        make_game(tmp)
+        ybn = applysheet.Ybn(applysheet.ysheet.Game(tmp))
+        rep = applysheet.Report()
+        self.assertIsNone(applysheet.tips_layout_args(ybn))
+        self.assertEqual(applysheet.apply_glossary_layout(ybn, rep, {63: 10}), {})
+        self.assertEqual(rep.count['warning'], 1)
+        self.assertEqual(ybn.changed(), {})
+
+    def test_new_values_are_written_and_read_back_with_the_other_arguments_in_place(self):
+        ybn = self.ybn()
+        rep = applysheet.Report()
+        done = applysheet.apply_glossary_layout(ybn, rep, {63: 10, 35: 680, 43: 560})
+        self.assertEqual(done, {63: (18, 10), 35: (600, 680), 43: (400, 560)})
+        data = ybn.changed()
+        self.assertEqual(list(data), ['ysbin\\yst00099.ybn'])
+        z = ystb.Ystb(data['ysbin\\yst00099.ybn'], KEY)
+        script, args = applysheet.tips_layout_args(ybn)
+        got = {n: z.integer(ai) for n, ai in args.items()}
+        self.assertEqual(got, {**dict(TIPS_VALUES), 63: 10, 35: 680, 43: 560})
+        self.assertEqual(len(z.args), len(ybn.Y[script].args))
+        self.assertEqual(z.insts, ybn.Y[script].insts)
+
+    def test_a_value_that_does_not_change_is_not_written(self):
+        ybn = self.ybn()
+        self.assertEqual(applysheet.apply_glossary_layout(ybn, applysheet.Report(), {63: 18}), {})
+        self.assertEqual(ybn.changed(), {})
+
+    def test_the_characters_per_row_typed_into_the_screen_script_are_found_and_raised(self):
+        ybn = self.ybn(tips_screen_ybn())
+        script, ai = applysheet.tips_columns_arg(ybn)
+        self.assertEqual(script, 'ysbin\\yst00098.ybn')
+        self.assertEqual(ybn.Y[script].integer(ai), 33)
+        rep = applysheet.Report()
+        self.assertEqual(applysheet.apply_glossary_columns(ybn, rep, 68), (33, 68))
+        z = ystb.Ystb(ybn.changed()[script], KEY)
+        self.assertEqual(z.integer(ai), 68)
+        self.assertEqual(z.insts, ybn.Y[script].insts)
+        self.assertEqual(rep.count['problem'], 0)
+
+    def test_a_33_that_is_not_the_columns_is_left_alone(self):
+        ybn = self.ybn(tips_screen_ybn(columns=34))                 # no 33 at all
+        far = self.ybn(tips_screen_ybn())
+        with mock.patch.object(applysheet, 'GLOSS_COLUMNS_REACH', 2):    # a 33 beyond the reach of the pitch assignment
+            for y in (ybn, far):
+                rep = applysheet.Report()
+                self.assertIsNone(applysheet.tips_columns_arg(y))
+                self.assertIsNone(applysheet.apply_glossary_columns(y, rep, 68))
+                self.assertEqual(rep.count['warning'], 1)
+                self.assertEqual(y.changed(), {})
+
+    def test_two_candidates_are_not_guessed_between(self):
+        ybn = self.ybn(tips_screen_ybn(), tips_screen_ybn())
+        self.assertIsNone(applysheet.tips_columns_arg(ybn))
+
+    def test_integers_are_one_byte_up_to_127_and_two_above(self):
+        y = ystb.Ystb(tips_layout_ybn([(63, 18), (35, 600)]), KEY)
+        y.set_integer(1, 127)
+        self.assertEqual(y.new[1], b'B\x01\x00\x7f')
+        y.set_integer(1, 128)
+        self.assertEqual(y.new[1], b'W\x02\x00\x80\x00')
+        z = ystb.Ystb(y.to_bytes(), KEY)
+        self.assertEqual((z.integer(1), z.integer(3)), (128, 600))
+        with self.assertRaises(ystb.YstbError):
+            y.set_integer(1, 70000)
+        with self.assertRaises(ystb.YstbError):
+            y.set_integer(0, 5)                           # the variable, not an integer
+
+    def wrapper(self, **kw):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = os.path.join(tmp, 'w.json')
+            single = {c: 160 for c in list(range(0x41, 0x5B)) + list(range(0x61, 0x7B))}     # every letter 10 px at 23
+            single[0xB1] = 80                                                                  # the space 5 px
+            widths_json(p, single, {0x82A0: 320}, blank=[0xB1])
+            return linewrap.Wrapper(p, self.SPACE, **kw)
+
+    def test_rows_end_between_words_when_the_next_word_does_not_fit(self):
+        w = self.wrapper()
+        text = self.SPACE.join(['abcd'] * 5)                  # 40 px a word, 5 px a space
+        out = w.block(text, 23, 100, 99)                      # 85 px for two words, 130 for three
+        self.assertEqual(out, self.SPACE.join(['abcd'] * 2) + '\\N' + self.SPACE.join(['abcd'] * 2) + '\\N' + 'abcd')
+        self.assertEqual(w.block_breaks, 2)
+
+    def test_the_font_size_scales_the_width(self):
+        w = self.wrapper()
+        text = self.SPACE.join(['abcd'] * 5)
+        self.assertEqual(w.block(text, 23, 120, 99).count('\\N'), 2)       # 220 px in all, 130 for three words
+        self.assertEqual(w.block(text, 11.5, 120, 99).count('\\N'), 0)     # half the size: 110 px
+
+    def test_a_row_also_holds_at_most_the_characters_the_engine_wraps_at(self):
+        w = self.wrapper()
+        text = self.SPACE.join(['abcd'] * 3)                  # 14 characters, 95 px
+        self.assertEqual(w.block(text, 23, 600, 14), text)
+        self.assertEqual(w.block(text, 23, 600, 13), self.SPACE.join(['abcd'] * 2) + '\\Nabcd')
+
+    def test_paragraphs_and_blank_lines_stay_and_the_spaces_that_end_a_row_go(self):
+        w = self.wrapper()
+        sp = self.SPACE
+        text = 'abcd' + sp + 'abcd' + sp + 'abcd' + '\\N\\N' + sp + 'ab' + sp + 'cd'
+        out = w.block(text, 23, 90, 99)
+        self.assertEqual(out, 'abcd' + sp + 'abcd' + '\\N' + 'abcd' + '\\N\\N' + sp + 'ab' + sp + 'cd')
+
+    def test_a_word_wider_than_a_row_stands_alone(self):
+        w = self.wrapper()
+        out = w.block('abcd' + self.SPACE + 'abcdefghijklmnop' + self.SPACE + 'ab', 23, 100, 99)
+        self.assertEqual(out, 'abcd\\Nabcdefghijklmnop\\Nab')
+
+
+class GlossaryStepTests(unittest.TestCase):
+    """exepatch's hook 1 on the glossary description: font size 18 (cell 18), every character called with the engine's
+    fixed step (文字間隔). The game's step of 18 is twice the 9 px of a half-width letter: the hook takes it for a gap
+    and starts a new line at every letter (no spacing at all); a step of 10 is followed."""
+    LETTERS = [b'm', b'a', b'i', b'm', b'\x82\xa0', b'i', b'a', b'm']
+
+    def setUp(self):
+        self.h = HookEmulationTests('test_letters_are_spaced_by_their_real_width_in_the_story_window')
+        self.h.setUp()
+        self.h.cpu.wr(exepatch.CELL_X, 18)
+        self.h.cpu.wr(exepatch.CELL_Y, 18)
+
+    def real(self, ch):
+        w = self.h.single.get(ch[0]) if len(ch) == 1 else self.h.double[ch[0] << 8 | ch[1]]
+        return w / 16.0 * 18 / 23
+
+    def test_the_games_step_of_18_is_taken_for_a_gap_so_the_letters_stay_18_px_apart(self):
+        xs = self.h.line([(c, 18) for c in self.LETTERS], 3, 40, 18)
+        self.assertEqual([b - a for a, b in zip(xs, xs[1:])], [18] * (len(xs) - 1))
+
+    def test_a_step_of_10_is_followed_and_every_letter_gets_its_own_width(self):
+        xs = self.h.line([(c, 10) for c in self.LETTERS], 3, 40, 10)
+        self.assertEqual(xs[0], 3)
+        for n in range(len(xs) - 1):
+            self.assertLessEqual(abs((xs[n + 1] - xs[n]) - self.real(self.LETTERS[n])), 1.01, (n, xs))
+        self.assertLess(xs[-1] - xs[0], 7 * 18)               # the row is much shorter than with 18 px a letter
+
+    def test_the_whole_range_of_steps_the_option_allows_is_followed(self):
+        for step in range(9, 15):
+            xs = self.h.line([(c, step) for c in self.LETTERS], 3, 40, step)
+            for n in range(len(xs) - 1):
+                self.assertLessEqual(abs((xs[n + 1] - xs[n]) - self.real(self.LETTERS[n])), 1.01, (step, n, xs))
 
 
 if __name__ == '__main__':

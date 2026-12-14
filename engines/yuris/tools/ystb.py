@@ -114,6 +114,17 @@ class Ystb:
         except UnicodeDecodeError:
             return None
 
+    def integer(self, ai):
+        """The value of an argument that is a plain integer literal ('B' 1 byte, 'W' 2 bytes), or None."""
+        a = self.args[ai]
+        t = self.token(ai)
+        if a[1] != 1 or len(t) < 4 or t[:1] not in (b'B', b'W'):
+            return None
+        n = 1 if t[:1] == b'B' else 2
+        if len(t) != 3 + n or struct.unpack_from('<H', t, 1)[0] != n:
+            return None
+        return int.from_bytes(t[3:], 'little')
+
     def strings(self):
         """[(argument index, text)] of every string argument."""
         out = []
@@ -178,6 +189,19 @@ class Ystb:
         if n > 0xFFFF:
             raise YstbError('string too long')
         self.new[ai] = b'M' + struct.pack('<H', n) + b'"' + body + b'"'
+
+    def set_integer(self, ai, value):
+        """Give integer argument ai a new value (0..65535). A value of 0..127 is written as 'B' (1 byte), a larger one
+        as 'W' (2 bytes): the game's own scripts store 164 as 'W', so 'B' is kept to what is certainly small. The
+        argument owns its bytes, so the others only move when the size changes."""
+        if self.integer(ai) is None:
+            raise YstbError('argument %d is not an integer' % ai)
+        if not 0 <= value <= 0xFFFF:
+            raise YstbError('integer %d is out of range' % value)
+        if value < 128:
+            self.new[ai] = b'B\x01\x00' + bytes([value])
+        else:
+            self.new[ai] = b'W\x02\x00' + struct.pack('<H', value)
 
     def set_literal(self, offset, text):
         """Replace the string token that starts at `offset` of the resources (see literals()), wherever it

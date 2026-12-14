@@ -236,6 +236,30 @@ new font.)
 Without `exepatch.py` the font still works with a fixed cell (build it without `--proportional`,
 install it in Windows), only with the spacing described at the start of this section.
 
+### The glossary window (`--wrap` also fits it)
+
+The glossary (`Thuật ngữ` in the menu) is drawn by a script of the game, not by the story window, and had three faults
+of its own with Vietnamese text:
+
+- **Letters 18 px apart, words cut.** A description is drawn one character a call with the fixed step
+  `@T(91,63)` (文字間隔, 18 px) for every character. The spacing hook of `exepatch.py` follows a line only while the step
+  is about the width of the character before it; 18 px after a 9 px letter looks like a gap, so nothing was spaced.
+  `applysheet.py --wrap` sets the step to `--glossary-pitch` (10; accepted: 9..14 at the font size 18).
+- **33 characters a row.** The screen script (`yst00127.ybn`) starts a new row after a character count typed into it
+  (`@columns = 33`), not at the width `@T(91,35)`. With the step of 10 that was a row of 330 px with the words cut
+  where the 33rd character fell. `applysheet.py` writes `--glossary-range // --glossary-pitch` (680 // 10 = 68) there and
+  breaks the rows itself, between words (`linewrap.Wrapper.block`): at most `--glossary-px` (592) px and 66 characters.
+  A paragraph break (`\N`) is kept.
+- **Entries cut off in the list.** The list on the left is drawn into the 210 px picture of its button
+  (`tips/btn_bar1`), which cuts the text off at about 200 px (`Năm Đại Gia Tộc Cô`). The list font size
+  (`@T(91,71)`/`@T(91,72)`, 20) is made the largest at which every translated title fits `--glossary-list-px` (196),
+  14 for the current sheet; `--glossary-list-size N` sets it by hand, `--glossary-list-px 0` leaves it alone.
+  The heading's width `@T(91,43)` is raised to `--glossary-title-range` (560): `Năm Đại Gia Tộc Công Tước`
+  is 403 px at its size of 30.
+
+`--no-glossary-fit` leaves the whole window as the game has it. The summary line `glossary: ...` lists every value
+that was changed. Only `ysbin.ypf` changes (`yst00190`, `yst00127`, `yst00268`).
+
 ### Dialogue quotes: `buildfont.py --bracket-quotes`
 
 A dialogue line in the story script is `Name「words」`. The engine needs that `「`: it is how it finds the
@@ -340,8 +364,8 @@ continuation lines start with the space stand-in).
 - **The game was never played through with a patch.** The patch was checked by reading it back. Single
   translated lines (narration, dialogue, a line with `\r`, one with `\TXSG(101)`) were shown in a
   scratch copy of the game started with the patched `scenario.ypf` and `ysbin.ypf`: each appeared
-  complete, which is what the lexer change is for. Choice lines and glossary titles were
-  not looked at. The font was checked by drawing the patched story lines through Windows GDI
+  complete, which is what the lexer change is for. Choice lines were not looked at; the
+  glossary was (below). The font was checked by drawing the patched story lines through Windows GDI
   (`CreateFont` with the Shift-JIS charset, `TextOutA` on the cp932 bytes, the font loaded for that
   process only): GDI picks the face, reports an average width of half a cell, and whole-string and
   cell-by-cell drawing give the same picture.
@@ -355,7 +379,10 @@ continuation lines start with the space stand-in).
   came out centred, and the three-line reply that had stuck out to the left lined up in the story window and in
   the BackLog. `scripts/test_yuris.py` runs the real hook code for both (`CenterHookTests`). The widest choice
   is about 678 px, which is close to the ornaments at the ends of a button.
-  Not looked at with the patch: the name-entry window, the glossary and other
+  The glossary window was opened in the same kind of scratch copy and entries 1, 2, 4, 7 and 8 were read: letters at
+  their real widths, rows ending between words, all eight titles whole in the list, the long heading whole. Rows of
+  later pages (scrolling) and entries 3, 5 and 6 were not looked at.
+  Not looked at with the patch: the name-entry window and other
   screens that draw whole strings, a long play-through, and whether old saves load. Names filled in by
   the game are only estimated for the wrap (88 px).
 - Without `--wrap` line breaking is the engine's: it breaks on a fixed cell count with no knowledge of

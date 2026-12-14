@@ -240,6 +240,7 @@ class Ybn:
         self.strs = {n: y.strings() for n, y in self.Y.items()}
         self.expect = {}
         self.lit_expect = {}     # (script, resource offset) -> text, for strings inside expressions
+        self.int_expect = {}     # (script, argument index) -> value, for integers given a new value
 
     def string(self, script, ai):
         return self.Y[script].string(ai)
@@ -260,6 +261,18 @@ class Ybn:
                     y.new[ai] = old
                 return 'shares its bytes with another string that was given a different text'
         self.expect[(script, ai)] = text
+        return ''
+
+    def set_int(self, script, ai, value):
+        """Give an integer argument a new value; returns an error message or ''."""
+        y = self.Y[script]
+        if y.shared(ai):
+            return 'shares its bytes with another argument'
+        try:
+            y.set_integer(ai, value)
+        except ystb.YstbError as ex:
+            return str(ex)
+        self.int_expect[(script, ai)] = value
         return ''
 
     def literal_places(self, text, script=None):
@@ -358,8 +371,9 @@ def apply_names(ybn, tabs, enc, rep, nl, speaker_vi):
             rep.add('applied', 'Names', rown, 'name', 'from speaker_vi' if fallback else '')
 
 
-def apply_glossary(ybn, tabs, enc, rep, nl):
-    """-> {glossary title in the scripts: new title} for \\TIPS.SET references."""
+def apply_glossary(ybn, tabs, enc, rep, nl, fit=None):
+    """-> {glossary title in the scripts: new title} for \\TIPS.SET references. fit: text -> text, puts the row breaks
+    into a description (see apply_glossary_layout)."""
     renames = {}
     if 'Glossary' not in tabs:
         return renames
@@ -417,12 +431,140 @@ def apply_glossary(ybn, tabs, enc, rep, nl):
             if bad:
                 rep.add('problem', 'Glossary', rown, 'text', 'characters Shift-JIS cannot hold: ' + ' '.join(bad))
                 continue
+            if fit:
+                text = fit(text)
             err = ybn.set(tx[no][0], tx[no][1], text.replace('\\N', '\u221d'))
             if err:
                 rep.add('problem', 'Glossary', rown, 'text', err)
             else:
                 rep.add('applied', 'Glossary', rown, 'text')
     return renames
+
+
+# The glossary window (userdefine tips定義.txt, compiled: `@T(91,n) = value`). The numbers that matter here:
+GLOSS_TEXT_SIZE = 61        # description: font size (62: the same, high)
+GLOSS_TEXT_PITCH = 63       # description: 文字間隔, the step the engine takes for EVERY character, 18 px in the game
+GLOSS_TEXT_RANGE = 35       # description: the width of its text buffer (the screen script wraps by a character count, see tips_columns_arg)
+GLOSS_TITLE_RANGE = 43      # the heading: its width
+GLOSS_LIST_SIZE = (71, 72)  # the list on the left: font size
+TIPS_VARIABLE = re.compile(rb'V\x03\x00@..B\x01\x00\[,\x00\x00B\x01\x00(.)\)\x01\x00\x00$', re.S)
+GLOSS_MIN_STEP = 9          # the exe's spacing hook follows a line while the step is between half and 1.5 cells of the
+                            # character before it (exepatch.py: 9..14 at font size 18); a larger step starts a new line
+
+
+def tips_layout_args(ybn):
+    """-> (script, {n: argument index of the value}) for the assignments `@T(91, n) = integer` of the glossary
+    definition script, or None."""
+    best = None
+    for name, y in ybn.Y.items():
+        found, ai = {}, 0
+        for op, argc, _ in y.insts:
+            if op == 0x35 and argc == 2:
+                m = TIPS_VARIABLE.match(y.token(ai))
+                if m and y.integer(ai + 1) is not None:
+                    found[m.group(1)[0]] = ai + 1
+            ai += argc
+        if len(found) >= 10 and (best is None or len(found) > len(best[1])):
+            best = (name, found)
+    return best
+
+
+def apply_glossary_layout(ybn, rep, values):
+    """Set `@T(91, n)` = value for every n in values ({n: value}); -> {n: (old, new)} of what was changed.
+
+    The description of a glossary entry is drawn one character at a time with a fixed step (文字間隔, 18 px) for EVERY
+    character, a letter as much as a kanji. exepatch.py spaces the letters of the game's text by their real widths, but
+    it follows a line only while the step is about the width of the character it draws; a step of twice that (18 px
+    after a half-width letter of 9) looks like a gap and starts a new line, so the letters stayed where the engine put
+    them, 18 px apart. A step of 10 is followed. The engine also cuts a row after 33 characters whatever their width
+    (a number in the screen script, see apply_glossary_columns), so the rows are broken between words by applysheet
+    (linewrap.Wrapper.block) and the 33 is raised so that the engine never cuts one itself."""
+    place = tips_layout_args(ybn)
+    if place is None:
+        rep.add('warning', 'Glossary', '', 'layout', 'the glossary layout values (@T(91,n)) were not found in ysbin.ypf: '
+                'the glossary text keeps its 18 px letter step')
+        return {}
+    script, args = place
+    done = {}
+    for n, value in sorted(values.items()):
+        if n not in args:
+            rep.add('warning', 'Glossary', n, 'layout', '@T(91,%d) is not in the glossary definition script' % n)
+            continue
+        old = ybn.Y[script].integer(args[n])
+        if old == value:
+            continue
+        err = ybn.set_int(script, args[n], value)
+        if err:
+            rep.add('problem', 'Glossary', n, 'layout', '@T(91,%d): %s' % (n, err))
+        else:
+            done[n] = (old, value)
+            rep.add('applied', 'Glossary', n, 'layout', '@T(91,%d) %d -> %d' % (n, old, value))
+    return done
+
+
+GLOSS_COLUMNS = 33          # the game's own constant: characters a row of a glossary description holds
+GLOSS_COLUMNS_REACH = 12    # ... assigned within this many instructions after `@pitch = @T(91,63)` in the glossary screen
+
+
+def tips_columns_arg(ybn):
+    """-> (script, argument index) of `@columns = 33` in the glossary screen script, or None.
+
+    The screen script does not wrap a description at @T(91,35): it starts a new row once a character would stand more than
+    (columns - 1) steps from the left, with `columns` a number typed into the script (33). Changing the step or the
+    range therefore leaves 33 characters a row, however narrow they are; the number has to be changed too."""
+    found = []
+    for name, y in ybn.Y.items():
+        ai, pitch_at = 0, None
+        for i, (op, argc, _) in enumerate(y.insts):
+            if op == 0x35 and argc == 2:
+                m = TIPS_VARIABLE.match(y.token(ai + 1))
+                if m and m.group(1)[0] == GLOSS_TEXT_PITCH:
+                    pitch_at = i
+                elif pitch_at is not None and i - pitch_at <= GLOSS_COLUMNS_REACH and y.integer(ai + 1) == GLOSS_COLUMNS:
+                    found.append((name, ai + 1))
+            ai += argc
+    return found[0] if len(found) == 1 else None
+
+
+def apply_glossary_columns(ybn, rep, columns):
+    """Let a row of a glossary description hold `columns` characters; -> (old, new) or None."""
+    place = tips_columns_arg(ybn)
+    if place is None:
+        rep.add('warning', 'Glossary', '', 'layout', 'the number of characters per row (%d) was not found in the glossary screen script: '
+                'the engine would still break a description after %d characters' % (GLOSS_COLUMNS, GLOSS_COLUMNS))
+        return None
+    err = ybn.set_int(place[0], place[1], columns)
+    if err:
+        rep.add('problem', 'Glossary', '', 'layout', 'characters per row: %s' % err)
+        return None
+    rep.add('applied', 'Glossary', '', 'layout', 'characters per row %d -> %d' % (GLOSS_COLUMNS, columns))
+    return GLOSS_COLUMNS, columns
+
+
+def glossary_value(ybn, n):
+    """`@T(91,n)` from the compiled glossary definitions, or None."""
+    place = tips_layout_args(ybn)
+    if place is None or n not in place[1]:
+        return None
+    return ybn.Y[place[0]].integer(place[1][n])
+
+
+def glossary_size(ybn):
+    """The font size (px) the glossary description is drawn in, from the compiled definitions, or None."""
+    return glossary_value(ybn, GLOSS_TEXT_SIZE)
+
+
+GLOSS_LIST_MIN = 12         # the list font is never made smaller than this
+
+
+def glossary_list_size(wrapper, titles, size, max_px, floor=GLOSS_LIST_MIN):
+    """The font size for the list of entries: the largest up to `size` at which the widest of `titles` (stored text) is
+    at most max_px wide, but not below `floor`. The list is drawn into the 210 px picture of its button
+    (tips/btn_bar1), which cuts the text off where it ends: 'Năm Đại Gia Tộc Công Tước' needs 269 px at size 20."""
+    widest = max([wrapper.width(t, wrapper.ref) for t in titles] or [0.0])
+    if widest <= 0:
+        return size
+    return max(min(size, floor), min(size, int(max_px * wrapper.ref / widest)))
 
 
 def apply_system(ybn, tabs, enc, rep, nl):
@@ -869,6 +1011,9 @@ def verify(game, out, wrote, scenario_text, ybn_new, ybn, expect, names_sorted, 
                 for (sc, ai), text in ybn.expect.items():
                     if sc == e.name and z.string(ai) != text:
                         fail(e.name, ai, 'written string differs from the plan')
+                for (sc, ai), value in ybn.int_expect.items():
+                    if sc == e.name and z.integer(ai) != value:
+                        fail(e.name, ai, 'written integer differs from the plan')
                 if len(z.args) != len(o.args) or z.insts != o.insts:
                     fail(e.name, '', 'script structure changed')
                 if any(sc == e.name for sc, _ in ybn.lit_expect):
@@ -917,6 +1062,19 @@ def main(argv=None):
     ap.add_argument('--wrap-prop-px', type=int, default=759, help='with --wrap: the widest a line may be drawn, with real letter widths (default 759)')
     ap.add_argument('--wrap-max-lines', type=int, default=3, help='with --wrap: rows the game shows of one text (default 3; 0 = no limit). '
                     'A text that takes more has the breaks the translator typed dropped, so a row ends only where the frame is reached')
+    ap.add_argument('--glossary-pitch', type=int, default=10, help='with --wrap: the step the glossary window takes for every character of '
+                    'a description, in px (the game has 18, one kanji; default 10, between half the font size and 1.5 times half of it)')
+    ap.add_argument('--glossary-range', type=int, default=680, help='with --wrap: the width of a description\'s text buffer (the game has 600). '
+                    'The engine\'s own wrap is range // pitch characters a row (the game types 33 into its screen script; applysheet writes this number there), '
+                    'so that it never comes before applysheet breaks a row; default 680')
+    ap.add_argument('--glossary-px', type=int, default=592, help='with --wrap: the widest a description row may be drawn, in px (default 592)')
+    ap.add_argument('--glossary-title-range', type=int, default=560, help='with --wrap: the width of an entry\'s heading (the game has 400; '
+                    '"Năm Đại Gia Tộc Công Tước" is 403 px at its size 30)')
+    ap.add_argument('--glossary-list-px', type=int, default=196, help='with --wrap: the list of entries on the left is drawn into a 210 px picture that cuts '
+                    'a longer title off; its font size (the game has 20) is made the largest at which every translated title fits this width '
+                    '(default 196: the picture cuts off at about 200; 0 = leave the size alone)')
+    ap.add_argument('--glossary-list-size', type=int, default=0, help='with --wrap: use this font size for the list of entries instead of fitting it')
+    ap.add_argument('--no-glossary-fit', action='store_true', help='with --wrap: leave the glossary window alone (letters 18 px apart)')
     ap.add_argument('--report', help='CSV of skipped rows and warnings (default: <out>/applysheet_report.csv with --apply)')
     ap.add_argument('--newline', metavar='CODE', help='what a line break typed inside a vi_text cell becomes, e.g. "\\r"')
     ap.add_argument('--strict', action='store_true', help='write nothing unless every filled row can be applied')
@@ -934,10 +1092,34 @@ def main(argv=None):
     tabs = read_sheet(a.sheet)
     ybn = Ybn(game)
 
-    tips = apply_glossary(ybn, tabs, enc, rep, nl)
     wrapper = None
     if a.wrap:
         wrapper = linewrap.Wrapper(a.wrap, enc.map.get(' ', ' '), a.wrap_grid_px, a.wrap_prop_px, max_lines=a.wrap_max_lines)
+    fit, gloss = None, {}
+    if wrapper and not a.no_glossary_fit:
+        size = glossary_size(ybn)
+        if size is None:
+            rep.add('warning', 'Glossary', '', 'layout', 'the glossary window was not found in ysbin.ypf: its letters keep the 18 px step')
+        else:
+            low, high = (size + 1) // 2, size * 3 // 4 + 1       # what exepatch.py's hook 1 follows (see GLOSS_MIN_STEP)
+            if not low <= a.glossary_pitch <= high:
+                ap.error('--glossary-pitch must be %d..%d for a font size of %d (exepatch.py only follows a step of about the width '
+                         'of the letter)' % (low, high, size))
+            capacity = a.glossary_range // a.glossary_pitch
+            fit = lambda text: wrapper.block(text, size, a.glossary_px, capacity - 2)
+            gloss = {GLOSS_TEXT_PITCH: a.glossary_pitch, GLOSS_TEXT_RANGE: a.glossary_range, GLOSS_TITLE_RANGE: a.glossary_title_range}
+    tips = apply_glossary(ybn, tabs, enc, rep, nl, fit)
+    columns = None
+    if gloss:
+        list_size = a.glossary_list_size
+        if not list_size and a.glossary_list_px:
+            current = glossary_value(ybn, GLOSS_LIST_SIZE[0])
+            if current:
+                list_size = glossary_list_size(wrapper, list(tips.values()), current, a.glossary_list_px)
+        if list_size:
+            gloss.update({n: list_size for n in GLOSS_LIST_SIZE})
+        gloss = apply_glossary_layout(ybn, rep, gloss)
+        columns = apply_glossary_columns(ybn, rep, capacity)
     scripts, edits, expect, speaker_vi, refs = apply_story(game, tabs, enc, rep, nl, tips, wrapper)
     apply_names(ybn, tabs, enc, rep, nl, speaker_vi)
     apply_system(ybn, tabs, enc, rep, nl)
@@ -998,6 +1180,10 @@ def main(argv=None):
                 wrapper.max_lines, wrapper.flattened, wrapper.overlong))
         if wrapper.marker:
             print('choices started with the centring marker: %d' % wrapper.marked)
+        if fit:
+            print('glossary: %d row break(s) put between words in the descriptions; window values: %s' % (
+                wrapper.block_breaks, ', '.join(['@T(91,%d) %d -> %d' % (n, o, v) for n, (o, v) in sorted(gloss.items())] +
+                                                (['characters per row %d -> %d' % columns] if columns else [])) or 'unchanged'))
     print('would change: %d story script(s), %d compiled script(s), %d text file(s)' % (len(scenario_text), len(ybn_new), len(texts)))
     if refs:
         print('references rewritten: ' + ', '.join('%s x%d' % kv for kv in sorted(refs.items())))

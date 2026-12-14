@@ -46,6 +46,7 @@ class Wrapper:
         self.space = space                # the character the game stores a space as (a stand-in or ' ')
         self.grid_px, self.prop_px, self.unknown_px = grid_px, prop_px, unknown_px
         self.breaks = 0                   # breaks inserted so far
+        self.block_breaks = 0             # breaks block() put into glossary descriptions
         self.marked = 0                   # choices started with the marker so far
         self.max_lines = max_lines        # rows the game shows of one text (0: no limit)
         self.flattened = 0                # texts whose typed breaks were dropped to get under max_lines
@@ -166,6 +167,48 @@ class Wrapper:
                     part = self.marker + part.lstrip(self.space + self.marker)
                 out.append(self.segment(part, indent, tail if i == len(parts) - 1 else 0, wide))
         return ''.join(out)
+
+    def width(self, text, size):
+        """The width in px of a stretch of stored text drawn at font size `size` (inline codes count as their filled-in width)."""
+        return sum(i[2] for i in self.items(text)) * size / float(self.ref)
+
+    def block(self, text, size, max_px, max_chars):
+        """A glossary description (stored text, `\\N` between its paragraphs) with a `\\N` put before the space that
+        ends each row, so no word is cut. A row holds at most `max_px` pixels of drawn width at font size `size` (the
+        widths file is measured at its own cell height) and at most `max_chars` characters: the glossary window counts
+        a fixed step per character (see exepatch.py and apply_glossary_layout in applysheet.py), whatever the letter."""
+        f = size / float(self.ref)
+        parts = re.split(r'(\\[nN])', text)
+        return ''.join(p if i % 2 else self.block_paragraph(p, f, max_px, max_chars) for i, p in enumerate(parts))
+
+    def block_paragraph(self, text, f, max_px, max_chars):
+        words, spaces, word = [], [], []         # [(spaces before, word items)]
+        for it in self.items(text):
+            if it[3]:
+                if word:
+                    words.append((spaces, word))
+                    spaces, word = [], []
+                spaces.append(it)
+            else:
+                word.append(it)
+        if word or spaces:
+            words.append((spaces, word))
+        rows, cur, px, n = [], [], 0.0, 0
+        for spaces, word in words:
+            spx, wpx = sum(i[2] for i in spaces) * f, sum(i[2] for i in word) * f
+            sn, wn = len(spaces), len(word)
+            if not cur:                           # the first word of the paragraph keeps the spaces before it
+                cur, px, n = [spaces, word], spx + wpx, sn + wn
+            elif not word or (px + spx + wpx <= max_px and n + sn + wn <= max_chars):
+                cur.extend([spaces, word])
+                px, n = px + spx + wpx, n + sn + wn
+            else:                                 # the spaces that ended the row are dropped: the row starts at the word
+                rows.append(cur)
+                cur, px, n = [[], word], wpx, wn
+        if cur:
+            rows.append(cur)
+        self.block_breaks += len(rows) - 1
+        return '\\N'.join(''.join(i[0] for part in row for i in part) for row in rows)
 
     def segment(self, text, indent, tail, wide=False):
         words, spaces, word = [], [], []         # [(spaces before, word items)]
