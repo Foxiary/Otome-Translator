@@ -756,6 +756,7 @@ def read_rows(path):
         if table is None:
             ws = wb.worksheets[0]
             table = [['' if v is None else str(v) for v in r] for r in ws.iter_rows(values_only=True)]
+        wb.close()                  # a read-only workbook keeps the file open; Windows then cannot delete it
     else:
         with open(path, encoding='utf-8-sig', newline='') as f:
             table = list(csv.reader(f))

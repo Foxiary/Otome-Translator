@@ -234,7 +234,9 @@ def rects_only(old, new):
 # --- the archive -------------------------------------------------------------
 
 def stem(path):
-    return os.path.splitext(path.rsplit('/', 1)[-1])[0]
+    # Entry paths in a memfs use '/', files on disk the OS separator: split on both, or on Windows
+    # the whole path became the archive name and the output was written under the wrong name.
+    return os.path.splitext(re.split(r'[\\/]', path)[-1])[0]
 
 
 def safe(name):
