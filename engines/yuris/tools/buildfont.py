@@ -21,6 +21,7 @@ widths.json lists the width of each one; exepatch.py then makes the game space t
         --latin Newsreader_24pt-Regular.ttf --japanese SourceHanSerifCN-Regular.otf --out VNMincho.ttf
         [--proportional]    also writes VNMincho.widths.json for exepatch.py
         [--bracket-quotes]  draw the dialogue brackets 「 」 as the double quote "
+        [--hide-brackets]   draw them as nothing instead (a spoken line shows no quote marks at all)
         [--latin-ellipsis]  draw the ellipsis … like the Latin font (with --proportional it gets a width
                             in widths.json, so apply again with --wrap and build exepatch.py with it)
         [--latin-quotes]    the same for the curly quotes ‘ ’ “ ” (they are full-width characters in Shift-JIS)
@@ -309,6 +310,9 @@ def build(a):
                      (set(LATIN_QUOTES) if a.latin_quotes else set()) | set(natural) | set(parens)):
         if cp in cmap or cp in stand_cps or cp < 0x80 or 0xFF61 <= cp <= 0xFF9F:
             continue                               # ASCII is done; half-width katakana are the stand-ins
+        if a.hide_brackets and cp in QUOTE_BRACKETS:
+            put(cp, TTGlyphPen(None).glyph(), FULL, 'blank')      # nothing drawn, but the full cell the engine counts
+            continue
         if a.bracket_quotes and cp in QUOTE_BRACKETS:
             g, adv, note = quote_bracket(latin, a.scale, QUOTE_BRACKETS[cp])
             put(cp, g, FULL, note)        # no width_of: the engine keeps its own full-cell step for 「 」
@@ -422,6 +426,10 @@ def main(argv=None):
     ap.add_argument('--widths', help='with --proportional: where to write the widths (default: <out without .ttf>.widths.json)')
     ap.add_argument('--bracket-quotes', action='store_true',
                     help='draw the dialogue brackets 「 」 as the double quote " (the script keeps its brackets)')
+    ap.add_argument('--hide-brackets', action='store_true',
+                    help='draw the dialogue brackets 「 」 as nothing (instead of --bracket-quotes): a spoken line shows no quote '
+                         'marks. The script keeps its brackets and the engine its full cell for each, so the first line of a '
+                         'dialogue starts one cell in, exactly where its continuation lines do')
     ap.add_argument('--latin-quotes', action='store_true',
                     help='draw the curly quotes ‘ ’ “ ” from the Latin font instead of the Japanese font (a Latin shape; with '
                          '--proportional also its own width, so the text closes up around them)')
@@ -438,6 +446,8 @@ def main(argv=None):
                          'applysheet.py --wrap puts it first in every choice and exepatch.py centres such a string by its real width')
     ap.add_argument('--out', required=True, help='the .ttf to write')
     a = ap.parse_args(argv)
+    if a.bracket_quotes and a.hide_brackets:
+        ap.error('--bracket-quotes and --hide-brackets draw 「 」 in two ways: give one of them')
     if a.proportional and not a.widths:
         a.widths = os.path.splitext(a.out)[0] + '.widths.json'
     if hasattr(sys.stdout, 'reconfigure'):

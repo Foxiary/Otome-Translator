@@ -825,7 +825,7 @@ class FontTests(unittest.TestCase):
         with open(mp, 'w', encoding='utf-8') as f:
             json.dump(mapping, f, ensure_ascii=False)
         d = dict(map=mp, latin=latin, japanese=jp, japanese_index=0, game=None, name='Test Face', scale=0.94, ascent=750,
-                 proportional=False, tracking=0, min_gap=0.0, bracket_quotes=False, latin_ellipsis=False, latin_quotes=False, latin_marks=False, latin_symbols=False, choice_marker=None,
+                 proportional=False, tracking=0, min_gap=0.0, bracket_quotes=False, hide_brackets=False, latin_ellipsis=False, latin_quotes=False, latin_marks=False, latin_symbols=False, choice_marker=None,
                  widths=os.path.join(tmp, 'out.widths.json'), out=os.path.join(tmp, 'out.ttf'))
         d.update(kw)
         return argparse.Namespace(**d)
@@ -863,6 +863,31 @@ class FontTests(unittest.TestCase):
             self.assertEqual(missing, [])
             # a Japanese glyph moves down so its em box (-120..880) fits the cell (-250..750)
             self.assertEqual(f['glyf'][cm[0x3042]].yMin, -100 - 130)
+
+    def test_hide_brackets_draw_the_corner_brackets_as_blank_full_cells(self):
+        import json
+        from fontTools.ttLib import TTFont
+        with tempfile.TemporaryDirectory() as tmp:
+            latin, jp = os.path.join(tmp, 'latin.ttf'), os.path.join(tmp, 'jp.ttf')
+            tiny_font(latin, 1000, {0x20: (250, (0, 0, 1, 1)), 0x22: (700, (50, 500, 450, 700)), 0x61: (500, (50, 0, 450, 400))})
+            tiny_font(jp, 1000, {0x3042: (1000, (50, -100, 950, 850)), 0x300C: (1000, (500, 300, 900, 850)),
+                                 0x300D: (1000, (100, 300, 500, 850)), 0xFF08: (1000, (500, 300, 900, 850))})
+            a = self.args(tmp, latin, jp, {}, hide_brackets=True, proportional=True,
+                          widths=os.path.join(tmp, 'h.widths.json'), out=os.path.join(tmp, 'h.ttf'))
+            buildfont.build(a)
+            f = TTFont(a.out)
+            cm, hm, gl = f.getBestCmap(), f['hmtx'], f['glyf']
+            for cp in (0x300C, 0x300D):
+                self.assertEqual(hm[cm[cp]][0], 1000)                        # the engine's full cell is kept
+                self.assertEqual(gl[cm[cp]].numberOfContours, 0)             # and nothing is drawn in it
+            with open(a.widths, encoding='utf-8') as fh:
+                w = json.load(fh)
+            self.assertNotIn(str(0x8175), w['double'])                       # no width: the engine's own step stays
+            self.assertNotIn(str(0x8176), w['double'])
+            self.assertGreater(gl[cm[0xFF08]].numberOfContours, 0)           # the thought brackets are still drawn
+            with self.assertRaises(SystemExit):                              # two ways to draw the same character
+                buildfont.main(['--map', a.map, '--latin', latin, '--japanese', jp, '--out', os.path.join(tmp, 'x.ttf'),
+                                '--bracket-quotes', '--hide-brackets'])
 
     def test_bracket_quotes_draw_the_corner_brackets_as_hanging_double_quotes(self):
         import json

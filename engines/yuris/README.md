@@ -281,6 +281,14 @@ hangs to the left of the first letter and the next lines line up under it. Nothi
 changes (`widths.json` is the same, so the exe and the scripts need no rebuild; the thought brackets
 `（ ）` are untouched). The whole game draws them this way, backlog included, wherever the text uses `「 」`.
 
+#### No quotes at all: `buildfont.py --hide-brackets`
+
+The same reasoning, one step further: with `--hide-brackets` (instead of `--bracket-quotes`) U+300C `「` and
+U+300D `」` are blank glyphs in their full cell. A spoken line shows no quote marks; the script, `widths.json`
+and the exe stay as they are. The first line of a dialogue starts one cell in (23 px, where the engine puts
+its continuation lines), so the text of a speaker block is a little indented against the narration. The
+thought brackets `（ ）` are not touched. Quoted words inside a line need their own marks in the sheet (`“ ”`).
+
 ### The ellipsis: `buildfont.py --latin-ellipsis`
 
 `…` is stored as Shift-JIS `0x8163`, a full-width character, so by default it is drawn by the Japanese
