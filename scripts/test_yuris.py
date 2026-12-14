@@ -785,7 +785,7 @@ class FontTests(unittest.TestCase):
         with open(mp, 'w', encoding='utf-8') as f:
             json.dump(mapping, f, ensure_ascii=False)
         d = dict(map=mp, latin=latin, japanese=jp, japanese_index=0, game=None, name='Test Face', scale=0.94, ascent=750,
-                 proportional=False, tracking=0, bracket_quotes=False, latin_ellipsis=False, latin_quotes=False, latin_marks=False, latin_symbols=False, choice_marker=None,
+                 proportional=False, tracking=0, min_gap=0.0, bracket_quotes=False, latin_ellipsis=False, latin_quotes=False, latin_marks=False, latin_symbols=False, choice_marker=None,
                  widths=os.path.join(tmp, 'out.widths.json'), out=os.path.join(tmp, 'out.ttf'))
         d.update(kw)
         return argparse.Namespace(**d)
@@ -864,6 +864,43 @@ class FontTests(unittest.TestCase):
             tiny_font(latin, 1000, {0x20: (250, (0, 0, 1, 1)), 0x2026: (600, (50, 0, 550, 100))})
             tiny_font(jp, 1000, {0x3042: (1000, (50, -100, 950, 850)), 0x2026: (1000, (100, 300, 900, 450))})
             # without the option nothing asks for U+2026 here, so the font does not carry it
+    def test_min_gap_widens_the_letters_whose_ink_would_touch_the_next_one(self):
+        import json
+        from fontTools.ttLib import TTFont
+        with tempfile.TemporaryDirectory() as tmp:
+            latin, jp = os.path.join(tmp, 'latin.ttf'), os.path.join(tmp, 'jp.ttf')
+            # l: advance 300, ink 20..280 (right bearing 20); m: 800, ink 50..750 (bearing 50); '.': not a letter;
+            # ế (stand-in ｱ): 500, ink 30..480 (bearing 20)
+            tiny_font(latin, 1000, {0x20: (250, (0, 0, 1, 1)), 0x6C: (300, (20, 0, 280, 700)), 0x6D: (800, (50, 0, 750, 500)),
+                                    0x2E: (250, (80, 0, 170, 90)), 0x1EBF: (500, (30, 0, 480, 600))})
+            tiny_font(jp, 1000, {0x3042: (1000, (50, -100, 950, 850))})
+
+            def build(**kw):
+                a = self.args(tmp, latin, jp, {'ế': 'ｱ'}, scale=1.0, proportional=True, **kw)
+                buildfont.build(a)
+                with open(a.widths, encoding='utf-8') as fh:
+                    return json.load(fh)['single'], TTFont(a.out)
+            plain, f0 = build()
+            wide, f1 = build(min_gap=2.0)
+            px = lambda units: int(round(units * 23 * 16 / 1000))                    # widths.json: 1/16 px at 23 px
+            key = lambda cp: str(cp if cp < 0x80 else 0xB1)                    # widths.json is keyed by Shift-JIS code: ｱ = 0xB1
+            for cp, units in ((0x6C, 300), (0x6D, 800), (0x2E, 250), (0xFF71, 500)):
+                self.assertEqual(plain[key(cp)], px(units), hex(cp))
+                self.assertEqual(f0['hmtx'][f0.getBestCmap()[cp]][0], units)
+            # 2 px apart = 1 px of right bearing + pad + the 1 px a typical next letter has: pad = 1000/23 - bearing
+            pad = 1000 / 23
+            for cp, units in ((0x6C, 300 + int(round(pad - 20))), (0xFF71, 500 + int(round(pad - 20)))):
+                self.assertEqual(wide[key(cp)], px(units), hex(cp))
+                self.assertEqual(f1['hmtx'][f1.getBestCmap()[cp]][0], units)
+            self.assertEqual(wide[str(0x6D)], plain[str(0x6D)])        # a letter with room enough is left alone
+            self.assertEqual(wide[str(0x2E)], plain[str(0x2E)])        # and so is a mark that is not a letter
+            self.assertEqual(wide[str(0x20)], plain[str(0x20)])
+            # only the advance grows: the drawing stays where it was
+            g0, g1 = f0['glyf'][f0.getBestCmap()[0x6C]], f1['glyf'][f1.getBestCmap()[0x6C]]
+            self.assertEqual((g0.xMin, g0.xMax), (g1.xMin, g1.xMax))
+            with self.assertRaises(SystemExit):                        # it widens an advance, so it needs --proportional
+                buildfont.build(self.args(tmp, latin, jp, {}, min_gap=2.0))
+
             a0 = self.args(tmp, latin, jp, {})
             buildfont.build(a0)
             with TTFont(a0.out) as plain:

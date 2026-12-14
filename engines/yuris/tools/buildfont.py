@@ -51,6 +51,7 @@ HALF, FULL = 500, 1000
 ASCENT, DESCENT = 750, 250          # ascent + descent == UPM, like the MS fonts (cell height == em); see --ascent
 CJK_TOP = 880                       # a Source Han / Noto glyph box runs from -120 to 880 around its baseline
 HALF_INK = 470                      # widest ink in a half-width cell
+LSB_REF = 1.0                       # px: the left bearing of a typical next letter at REF px (see --min-gap)
 FULL_INK = 960
 # small punctuation sits close to the letter before it instead of floating mid-cell
 LEFT_BIAS = {c: 0.25 for c in ".,:;!'’)]}"}
@@ -115,11 +116,21 @@ class Source:
         return pen.glyph()
 
 
-def fit(src, cp, cell, max_ink, scale, bias=0.5, keep_design=False, clamp=True, dy=0.0, natural=False, tracking=0):
+def gap_pad(adv, x1, min_gap):
+    """Units to add after a letter of advance `adv` whose ink ends at `x1`, so that its right bearing, the pad and a
+    typical left bearing of the next letter (LSB_REF px) make `min_gap` px at the REF px text size. The engine draws every
+    character with a one pixel outline, one character after the other, so the next letter's outline eats the edge of
+    the last one when the ink of two letters is closer than that ("ll" melted into a bar)."""
+    if not min_gap:
+        return 0.0
+    return max(0.0, (min_gap - LSB_REF) * UPM / REF - (adv - x1))
+
+
+def fit(src, cp, cell, max_ink, scale, bias=0.5, keep_design=False, clamp=True, dy=0.0, natural=False, tracking=0, min_gap=0):
     """-> (glyph, advance, note): the glyph of cp inside a cell of width `cell`.
     Ink wider than max_ink is narrowed; ink taller than the cell is shrunk (clamp);
     keep_design leaves a glyph already designed for this cell width where it is; dy moves it up.
-    natural: keep the glyph's own shape, side bearings and advance (plus tracking), whatever the cell."""
+    natural: keep the glyph's own shape, side bearings and advance (plus tracking, plus what min_gap asks), whatever the cell."""
     b = src.bounds(cp)
     if b is None:
         return TTGlyphPen(None).glyph(), (max(1, int(round(src.advance(cp) * scale + tracking))) if natural else cell), ''
@@ -132,7 +143,8 @@ def fit(src, cp, cell, max_ink, scale, bias=0.5, keep_design=False, clamp=True, 
         note = 'height x%.2f' % f
     ink = x1 - x0
     if natural:
-        return src.draw(cp, sx, sy, 0.0, dy), max(1, int(round(src.advance(cp) * scale + tracking))), note
+        adv = src.advance(cp) * scale
+        return src.draw(cp, sx, sy, 0.0, dy), max(1, int(round(adv + tracking + gap_pad(adv, x1, min_gap)))), note
     if ink > max_ink:
         sx *= max_ink / ink
         note = (note + ' ' if note else '') + 'width x%.2f' % (max_ink / ink)
@@ -217,6 +229,9 @@ def build(a):
 
     glyphs, metrics, cmap, notes = {'.notdef': notdef()}, {'.notdef': (HALF, 60)}, {}, {}
     prop = a.proportional
+    min_gap = getattr(a, 'min_gap', 0) or 0
+    if min_gap and not prop:
+        raise SystemExit('--min-gap needs --proportional (it widens the advance of a letter)')
     widths = {'ref': REF, 'unit': 16, 'font': a.name, 'single': {}, 'double': {}, 'blank': []}   # px/16 at cell REF, by Shift-JIS code
 
     def width_of(code_chars, adv, blank=False):
@@ -248,7 +263,7 @@ def build(a):
                 width_of(ch, adv, blank=True)
             continue
         g, adv, note = fit(latin, cp, HALF, HALF_INK, a.scale, LEFT_BIAS.get(ch, RIGHT_BIAS.get(ch, 0.5)),
-                           natural=prop, tracking=a.tracking)
+                           natural=prop, tracking=a.tracking, min_gap=min_gap if ch.isalpha() else 0)
         put(cp, g, adv, note)
         if prop:
             width_of(ch, adv)
@@ -258,7 +273,8 @@ def build(a):
         # a space or a punctuation mark in the map (the game's lexer cuts a line at those, see
         # applysheet.py) keeps the placement it has in the ASCII range
         bias = LEFT_BIAS.get(letter, RIGHT_BIAS.get(letter, 0.5)) if cell == HALF else 0.5
-        g, adv, note = fit(latin, ord(letter), cell, ink, a.scale, bias, natural=prop, tracking=a.tracking)
+        g, adv, note = fit(latin, ord(letter), cell, ink, a.scale, bias, natural=prop, tracking=a.tracking,
+                           min_gap=min_gap if letter.isalpha() else 0)
         put(ord(sub), g, adv, note)
         if prop:
             width_of(sub, adv, blank=letter == ' ')
@@ -399,6 +415,10 @@ def main(argv=None):
     ap.add_argument('--proportional', action='store_true',
                     help='keep each Latin letter at its natural width and write <out>.widths.json for exepatch.py')
     ap.add_argument('--tracking', type=int, default=0, help='with --proportional: units (of 1000 per em) added after every letter')
+    ap.add_argument('--min-gap', type=float, default=0.0, metavar='PX',
+                    help='with --proportional: give every letter enough advance that the ink of two neighbouring letters is at '
+                         'least about PX px apart (at the 23 px text size; 2.0 separates "ll", 0 = off, the letters keep their '
+                         'own advance). The engine outlines every character by one pixel, so closer letters merge')
     ap.add_argument('--widths', help='with --proportional: where to write the widths (default: <out without .ttf>.widths.json)')
     ap.add_argument('--bracket-quotes', action='store_true',
                     help='draw the dialogue brackets 「 」 as the double quote " (the script keeps its brackets)')

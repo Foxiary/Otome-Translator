@@ -192,7 +192,7 @@ folder. The widths depend on the map and the Latin font only, so a later text ch
 new font.)
 
 - **`buildfont.py --proportional`** keeps every Latin letter's own shape, side bearings and advance
-  (`--tracking N` adds N/1000 em after each letter) and writes `widths.json`: the advance of every
+  (`--tracking N` adds N/1000 em after each letter; `--min-gap PX` adds only what a letter lacks so that the ink of two neighbouring letters is about PX px apart, 2.0 recommended: the engine draws a character at a time with a one pixel black outline, so the outline of the next letter eats the edge of the last one when the ink is closer than that and "ll", "il", "nh" melt together. In the story text 45% of the letter pairs were under 1 px apart with the plain advances; with 2.0 the text is about 5% wider, so a few more rows wrap to a new line and 4 more texts than before need 4 rows) and writes `widths.json`: the advance of every
   character the game stores, in 1/16 px at the 23 px text size, keyed by its Shift-JIS code. A stand-in
   has the width of the letter it stands for; the space and its stand-in are marked `blank`.
 - **`exepatch.py`** adds a section `.vnfix` to the exe. The engine draws story text one character per
