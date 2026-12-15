@@ -3,6 +3,7 @@
 
     python tools/switchfs.py exefs <game.nsp> <out dir> [--keys prod.keys]
     python tools/switchfs.py romfs <game.nsp> <out dir> [--keys prod.keys] [--list]
+    python tools/switchfs.py romfs <update.nsp> <out dir> --base <game.nsp> [--match GLOB ...]
     python tools/switchfs.py nso   <main> <main.flat>
 
 Pure Python on pycryptodome + lz4:
@@ -20,13 +21,20 @@ Two traps, both of which produce plausible garbage rather than an error:
   - The CTR counter counts from the offset inside the NCA, while the read
     position is the offset inside the NSP file.
 
-Update NCAs (BKTR patch RomFS) are not supported: `romfs` on an update NSP
-lists its sections and skips them. Extract the base game instead.
+Update NSPs (BKTR patch RomFS) need the base game as well: `--base game.nsp`.
+The update's relocation table says, for every range of the patched RomFS,
+whether the bytes come from the base RomFS or from the update's own section
+(AES-CTR-EX: the counter's generation word comes from the subsection table).
+`--match 'Data/level*'` extracts only the files whose path matches a glob
+(repeatable); a 3.4 GB RomFS is otherwise written out whole.
 
 `exefs` also writes `main.flat`, the decompressed image `ips32.py` checks
-patches against.
+patches against. NSO segments are LZ4 blocks, or - flag 0x80, seen on Unity 6000.3
+builds - one frame each with the magic `ZBIC`, a Zstandard variant that stock zstd
+rejects; `zbic_decompress` loads libzbic.dylib from Astris.app.
 """
 import argparse
+import fnmatch
 import os
 import struct
 import sys
@@ -89,14 +97,19 @@ def xts_decrypt(key, data, sector_size=0x200, sector=0):
     return bytes(out)
 
 
-def ctr_read(f, file_base, nca_base, ctr8, offset, size, key):
-    """`size` bytes at `offset` (relative to the section) of an AES-CTR section."""
+def ctr_read(f, file_base, nca_base, ctr8, offset, size, key, generation=None):
+    """`size` bytes at `offset` (relative to the section) of an AES-CTR section.
+
+    `generation` (AES-CTR-EX, BKTR sections) replaces the counter's second word.
+    """
     from Crypto.Cipher import AES
     aligned = offset & ~0xF
     pad = offset - aligned
     total = (pad + size + 0xF) & ~0xF
     counter = bytearray(16)
     counter[0:8] = ctr8[::-1]
+    if generation is not None:
+        counter[4:8] = generation.to_bytes(4, "big")
     counter[8:16] = ((nca_base + aligned) >> 4).to_bytes(8, "big")
     f.seek(file_base + aligned)
     raw = f.read(total)
@@ -182,6 +195,83 @@ class NSP:
         return read
 
 
+def _bucket_tree(blob, entry_size, entry_count):
+    """Entries of a BKTR bucket tree: one offset node, then entry sets of 0x4000."""
+    node = 0x4000
+    _idx, sets, end = struct.unpack_from("<iiQ", blob, 0)
+    out, left = [], entry_count
+    for k in range(sets):
+        base = node * (1 + k)
+        _i, cnt, _e = struct.unpack_from("<iiQ", blob, base)
+        if cnt > left or cnt < 0:
+            raise ValueError("bucket tree entry set %d holds %d entries, %d left" % (k, cnt, left))
+        for j in range(cnt):
+            out.append(blob[base + 0x10 + j * entry_size:base + 0x10 + (j + 1) * entry_size])
+        left -= cnt
+    if left:
+        raise ValueError("bucket tree: %d entries missing" % left)
+    return out, end
+
+
+class Bktr:
+    """The patched RomFS section of an update NCA, as one readable storage."""
+
+    def __init__(self, nsp, off, nca_base, file_base, fsh, key, base_read):
+        self.nsp, self.nca_base, self.file_base, self.key = nsp, nca_base, file_base, key
+        self.ctr8 = fsh[0x140:0x148]
+        self.base_read = base_read
+        r_off, r_size = struct.unpack_from("<QQ", fsh, 0x100)
+        s_off, s_size = struct.unpack_from("<QQ", fsh, 0x120)
+        r_magic, _v, r_count = struct.unpack_from("<4sII", fsh, 0x110)
+        s_magic, _v, s_count = struct.unpack_from("<4sII", fsh, 0x130)
+        if r_magic != b"BKTR" or s_magic != b"BKTR":
+            raise ValueError("section has no BKTR headers")
+        # the tables sit at the end of the section, outside every subsection
+        # range, so they use the header's own counter
+        reloc, self.size = _bucket_tree(self._raw(r_off, r_size, None), 0x14, r_count)
+        subs, self.sub_end = _bucket_tree(self._raw(s_off, s_size, None), 0x10, s_count)
+        self.reloc = [struct.unpack("<QQI", e) for e in reloc]
+        self.subs = [(struct.unpack_from("<Q", e, 0)[0], struct.unpack_from("<I", e, 12)[0]) for e in subs]
+        self.reloc_keys = [e[0] for e in self.reloc]
+        self.sub_keys = [e[0] for e in self.subs]
+        self.header_generation = struct.unpack_from("<I", self.ctr8, 0)[0]
+
+    def _raw(self, offset, size, generation):
+        return ctr_read(self.nsp.f, self.file_base, self.nca_base, self.ctr8, offset, size,
+                        self.key, generation)
+
+    def _patch_read(self, phys, size):
+        import bisect
+        out = bytearray()
+        while size:
+            if phys >= self.sub_end:
+                gen, n = None, size
+            else:
+                i = bisect.bisect_right(self.sub_keys, phys) - 1
+                nxt = self.sub_keys[i + 1] if i + 1 < len(self.sub_keys) else self.sub_end
+                gen, n = self.subs[i][1], min(size, nxt - phys)
+            out += self._raw(phys, n, gen)
+            phys += n
+            size -= n
+        return bytes(out)
+
+    def read(self, virt, size):
+        import bisect
+        if virt < 0 or virt + size > self.size:
+            raise ValueError("read past the end of the patched section")
+        out = bytearray()
+        while size:
+            i = bisect.bisect_right(self.reloc_keys, virt) - 1
+            v0, p0, which = self.reloc[i]
+            nxt = self.reloc[i + 1][0] if i + 1 < len(self.reloc) else self.size
+            n = min(size, nxt - virt)
+            phys = p0 + (virt - v0)
+            out += self.base_read(phys, n) if which == 0 else self._patch_read(phys, n)
+            virt += n
+            size -= n
+        return bytes(out)
+
+
 def cmd_exefs(a):
     nsp = NSP(a.nsp, load_keys(a.keys))
     os.makedirs(a.out, exist_ok=True)
@@ -212,7 +302,7 @@ def cmd_exefs(a):
     raise SystemExit("no ExeFS found - is this the base game or update NSP?")
 
 
-def romfs_walk(read, out_root, list_only):
+def romfs_walk(read, out_root, list_only, match=None):
     hdr = read(0, 0x50)
     vals = struct.unpack_from("<10Q", hdr, 0)
     if vals[0] != 0x50:
@@ -229,7 +319,7 @@ def romfs_walk(read, out_root, list_only):
             _fp, sib, d_off, d_size, _fh, fnlen = struct.unpack_from("<IIQQII", files, foff)
             rel = (here + "/" + files[foff + 0x20:foff + 0x20 + fnlen].decode("utf-8", "replace")).lstrip("/")
             out.append((rel, d_size))
-            if not list_only:
+            if not list_only and (not match or any(fnmatch.fnmatchcase(rel, g) for g in match)):
                 p = os.path.join(out_root, *rel.split("/"))
                 os.makedirs(os.path.dirname(p), exist_ok=True)
                 with open(p, "wb") as w:
@@ -248,8 +338,22 @@ def romfs_walk(read, out_root, list_only):
     return out
 
 
+def _base_romfs_reader(a, keys, title_id):
+    """Raw RomFS section of the base game (what the update's relocation table points into)."""
+    base = NSP(a.base, keys)
+    for name, off, size, hdr in base.ncas():
+        if hdr[0x205] != 0 or struct.unpack_from("<Q", hdr, 0x210)[0] & ~0xFFF != title_id & ~0xFFF:
+            continue
+        for i, fsh, nca_base, file_base, key in base.sections(off, hdr):
+            if fsh[0x02] == 0 and key:
+                ctr8 = fsh[0x140:0x148]
+                return lambda o, s: ctr_read(base.f, file_base, nca_base, ctr8, o, s, key)
+    raise SystemExit("no RomFS section in --base %s" % a.base)
+
+
 def cmd_romfs(a):
-    nsp = NSP(a.nsp, load_keys(a.keys))
+    keys = load_keys(a.keys)
+    nsp = NSP(a.nsp, keys)
     found = 0
     for name, off, size, hdr in nsp.ncas():
         title_id = struct.unpack_from("<Q", hdr, 0x210)[0]
@@ -257,28 +361,68 @@ def cmd_romfs(a):
         for i, fsh, nca_base, file_base, key in nsp.sections(off, hdr):
             if fsh[0x02] != 0:
                 continue
-            if key is False:
-                print("   section %d: encryption type %d not supported (update/BKTR?)" % (i, fsh[0x04]))
-                continue
             levels = [struct.unpack_from("<QQ", fsh, 0x18 + k * 0x18) for k in range(6)]
             data_lvl = [lv for lv in levels if lv[1] > 0][-1]
-            read = nsp.reader(file_base, nca_base, fsh[0x140:0x148], key, data_lvl[0])
+            if fsh[0x04] == 4:      # AES-CTR-EX: BKTR patch RomFS
+                if not a.base:
+                    print("   section %d: patch RomFS (BKTR) - needs --base <game.nsp>" % i)
+                    continue
+                if not nsp.title_key:
+                    print("   section %d: patch RomFS but the NSP has no ticket" % i)
+                    continue
+                bk = Bktr(nsp, off, nca_base, file_base, fsh, nsp.title_key, _base_romfs_reader(a, keys, title_id))
+                read = lambda o, s, bk=bk, base=data_lvl[0]: bk.read(base + o, s)
+            elif key is False:
+                print("   section %d: encryption type %d not supported" % (i, fsh[0x04]))
+                continue
+            else:
+                read = nsp.reader(file_base, nca_base, fsh[0x140:0x148], key, data_lvl[0])
             try:
                 dest = os.path.join(a.out, "%016X" % title_id, "romfs")
-                listing = romfs_walk(read, dest, a.list)
+                listing = romfs_walk(read, dest, a.list, a.match)
             except ValueError as e:
                 print("   section %d: %s" % (i, e))
                 continue
             found += 1
-            print("   section %d: RomFS, %d files, %.2f MB%s" % (
-                i, len(listing), sum(s for _, s in listing) / 1e6,
-                "" if a.list else " -> " + dest))
+            wrote = [(r, s) for r, s in listing if not a.match or any(fnmatch.fnmatchcase(r, g) for g in a.match)]
+            print("   section %d: RomFS%s, %d files, %.2f MB%s" % (
+                i, " (patched)" if fsh[0x04] == 4 else "", len(listing), sum(s for _, s in listing) / 1e6,
+                "" if a.list else " -> %s (%d files written)" % (dest, len(wrote))))
             for rel, s in listing[:a.show]:
                 print("      %12d  %s" % (s, rel))
             if len(listing) > a.show:
                 print("      ... %d more" % (len(listing) - a.show))
     if not found:
         raise SystemExit("no readable RomFS in this NSP")
+
+
+def zbic_decompress(raw, size):
+    """One `ZBIC` frame -> bytes, through libzbic (a Zstandard decoder that Astris bundles).
+
+    Stock Zstandard does not read these frames (the `zstd` command reports corruption
+    even with the magic put right), so the tool borrows Astris's own library; set
+    ZBIC_LIB to another copy of libzbic if Astris is installed elsewhere.
+    """
+    import ctypes
+    paths = [os.environ.get("ZBIC_LIB"), "/Applications/Astris.app/Contents/Frameworks/libzbic.dylib",
+             os.path.expanduser("~/Applications/Astris.app/Contents/Frameworks/libzbic.dylib")]
+    lib = None
+    for p in paths:
+        if p and os.path.exists(p):
+            lib = ctypes.CDLL(p)
+            break
+    if lib is None:
+        raise SystemExit("this `main` is compressed with ZBIC (Zstandard variant): install Astris "
+                         "(it ships libzbic.dylib) or set ZBIC_LIB to libzbic")
+    lib.ZSTD_decompress.restype = ctypes.c_size_t
+    lib.ZSTD_decompress.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t]
+    lib.ZSTD_isError.restype = ctypes.c_uint
+    lib.ZSTD_isError.argtypes = [ctypes.c_size_t]
+    buf = ctypes.create_string_buffer(size)
+    n = lib.ZSTD_decompress(buf, size, bytes(raw), len(raw))
+    if lib.ZSTD_isError(n):
+        raise SystemExit("libzbic could not decode the segment")
+    return buf.raw[:n]
 
 
 def decompress_nso(path, out_path):
@@ -293,7 +437,10 @@ def decompress_nso(path, out_path):
         comp = struct.unpack_from("<I", d, 0x60 + i * 4)[0]
         raw = d[f_off:f_off + comp]
         if flags & (1 << i):
-            raw = lz4.block.decompress(raw, uncompressed_size=size)
+            if flags & 0x80:
+                raw = zbic_decompress(raw, size)       # Unity 6 builds, see docstring
+            else:
+                raw = lz4.block.decompress(raw, uncompressed_size=size)
         if len(raw) != size:
             raise SystemExit("segment %d decompressed to %d bytes, expected %d" % (i, len(raw), size))
         segs.append((m_off, raw))
@@ -318,6 +465,8 @@ def main():
         if name == "romfs":
             p.add_argument("--list", action="store_true", help="only list the files")
             p.add_argument("--show", type=int, default=40, help="how many file names to print")
+            p.add_argument("--base", help="base game NSP, for an update NSP (patch RomFS)")
+            p.add_argument("--match", action="append", help="only write files whose path matches this glob (repeatable)")
     p = sub.add_parser("nso")
     p.add_argument("nso")
     p.add_argument("out")

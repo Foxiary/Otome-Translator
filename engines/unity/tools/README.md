@@ -5,7 +5,7 @@ Bảng dưới là bản tóm tắt.
 
 | script | lệnh | việc |
 |---|---|---|
-| `switchfs.py` | `exefs`, `romfs`, `nso` | Đọc NSP bằng `prod.keys`: ExeFS + `main.flat`, RomFS của game/DLC, giải nén NSO |
+| `switchfs.py` | `exefs`, `romfs`, `nso` | Đọc NSP bằng `prod.keys`: ExeFS + `main.flat`, RomFS của game/DLC/bản cập nhật (`--base`, `--match`), giải nén NSO (LZ4 hoặc `ZBIC`) |
 | `unityls.py` | | Liệt kê object trong bundle / `.assets`, hoặc đếm theo loại (`--summary`) |
 | `textasset.py` | `dump`, `import`, `replace` | Xuất TextAsset ra `.txt`, nạp lại, hoặc thay một thuật ngữ có kiểm cấu trúc JSON |
 | `jsonsheet.py` | `export`, `apply` | Chuỗi trong TextAsset JSON ⇄ bảng XLSX `ID \| Source \| Translation`; `--nested` mở cả JSON lồng trong chuỗi |

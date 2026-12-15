@@ -47,7 +47,8 @@ thêm `--nested` khi `export`, ID nối các tầng bằng `#`.
   dựng lại lớn hơn trong Unity Editor. Font nhiều atlas chưa hỗ trợ.
 - `tmp.py set` không đổi được việc game tự ngắt dòng trong code (UNLOGICAL cắt
   tóm tắt chương ở 18 ký tự) — trường hợp đó cần bản vá `ips32.py`.
-- NSP bản cập nhật (RomFS dạng BKTR) chưa đọc được.
+- NSP bản cập nhật: `switchfs.py romfs <update.nsp> <out> --base <game.nsp>` đọc RomFS vá (BKTR) bằng cách ghép với bản gốc.
+  `main` nén kiểu `ZBIC` (Unity 6000.3) cần `libzbic.dylib` của Astris để giải nén.
 
 ## Tài liệu
 
