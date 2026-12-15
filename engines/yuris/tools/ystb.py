@@ -9,7 +9,10 @@ per-game 32-bit key; a trailing 1-3 bytes use the key's low bytes):
     header   "YSTB", version, instruction count, code size, args size, resources size,
              offsets size, 0
     code     4 bytes per instruction: opcode, argument count, u16
-    args     12 bytes each: value u16, type u16, size u32, offset u32 (into resources)
+    args     12 bytes each: value u16, type u16, size u32, offset u32 (into resources).
+             An argument with value 0 and type 0 is a JUMP: its "size" is the number of the
+             instruction to jump to, not a length (always <= the instruction count; checked
+             on all 9528 of them in Monochrome Wizard), and only its offset is a resource position.
     resources  the argument data (a token stream per argument)
     offsets  4 bytes per instruction (source positions; not touched here)
 
@@ -18,12 +21,14 @@ A command call is opcode 0x2b whose first argument is the command name; its othe
 arguments carry the parameter number in `value` (33 = first, 34 = second ...).
 
 The resources are one shared byte space: most arguments own their bytes back to back,
-but some arguments (jump targets, whole expressions) are just a range that points into
-bytes owned by other arguments, and a few of those end in the middle of a token. So a
-string is never patched by rebuilding the offsets argument by argument. Instead the
-bytes of the string are replaced and every argument range of the script is mapped
-through that replacement (a position after the string moves by the size difference; a
-position inside it stays inside the new string). Nothing else changes.
+but some (whole expressions) are a range that covers bytes owned by other arguments. So a
+string is never patched by rebuilding the offsets argument by argument. Instead the bytes
+of the string are replaced and every argument range of the script is mapped through that
+replacement (a position after the string moves by the size difference; a position inside
+it stays inside the new string). Jump targets are the exception: the instruction numbers
+do not change when a string does, so their size field is copied as it is. (Mapping it as
+if it were a length changed jump targets whenever a string sat inside the "range" and made
+the game loop forever; see test_jump_targets_are_not_ranges.)
 """
 import bisect
 import collections
@@ -31,6 +36,7 @@ import struct
 import sys
 
 CALL = 0x2b
+DIALOG = 0x0a   # the instruction that opens a Windows message box: message = parameter 1, title = parameter 0
 MIN_VERSION = 0x1CB
 
 
@@ -85,6 +91,7 @@ class Ystb:
         if bad * 20 > len(self.args):
             raise YstbError('argument ranges are outside the resources (wrong key?)')
         self.new = {}  # argument index -> replacement token bytes
+        self.lit = {}  # (start, end) of a string token inside the resources -> replacement token bytes
 
     # ------------------------------------------------------------ reading
     def token(self, ai):
@@ -107,6 +114,17 @@ class Ystb:
         except UnicodeDecodeError:
             return None
 
+    def integer(self, ai):
+        """The value of an argument that is a plain integer literal ('B' 1 byte, 'W' 2 bytes), or None."""
+        a = self.args[ai]
+        t = self.token(ai)
+        if a[1] != 1 or len(t) < 4 or t[:1] not in (b'B', b'W'):
+            return None
+        n = 1 if t[:1] == b'B' else 2
+        if len(t) != 3 + n or struct.unpack_from('<H', t, 1)[0] != n:
+            return None
+        return int.from_bytes(t[3:], 'little')
+
     def strings(self):
         """[(argument index, text)] of every string argument."""
         out = []
@@ -114,6 +132,24 @@ class Ystb:
             s = self.string(i)
             if s is not None:
                 out.append((i, s))
+        return out
+
+    def literals(self):
+        """[(offset in the resources, text)] of every string token, also those inside an expression
+        (`"<" + variable + ">"`), which strings() does not see: an argument that is a whole expression is
+        not a string. The offset is where the token starts (its 'M')."""
+        out, res, i = [], self.res, 0
+        while i < len(res) - 5:
+            if res[i] == 0x4D and res[i + 3] == 0x22:
+                n = struct.unpack_from('<H', res, i + 1)[0]
+                if n >= 2 and i + 3 + n <= len(res) and res[i + 2 + n] == 0x22:
+                    try:
+                        out.append((i, res[i + 4:i + 2 + n].decode('cp932')))
+                        i += 3 + n
+                        continue
+                    except UnicodeDecodeError:
+                        pass
+            i += 1
         return out
 
     def calls(self):
@@ -128,6 +164,13 @@ class Ystb:
                 if name is not None:
                     out.append((name, {self.args[i][0]: i for i in mine[1:]}))
         return out
+
+    def dialog_strings(self, text):
+        """Argument indexes of the strings equal to `text` in a script that opens a message box (opcode 10).
+        The title bar of the engine's confirmation dialogs is such a string, set in each script that asks."""
+        if not any(op == DIALOG for op, _, _ in self.insts):
+            return []
+        return [i for i, s in self.strings() if s == text]
 
     def shared(self, ai):
         """Other arguments that point at exactly the same bytes as argument ai."""
@@ -147,6 +190,32 @@ class Ystb:
             raise YstbError('string too long')
         self.new[ai] = b'M' + struct.pack('<H', n) + b'"' + body + b'"'
 
+    def set_integer(self, ai, value):
+        """Give integer argument ai a new value (0..65535). A value of 0..127 is written as 'B' (1 byte), a larger one
+        as 'W' (2 bytes): the game's own scripts store 164 as 'W', so 'B' is kept to what is certainly small. The
+        argument owns its bytes, so the others only move when the size changes."""
+        if self.integer(ai) is None:
+            raise YstbError('argument %d is not an integer' % ai)
+        if not 0 <= value <= 0xFFFF:
+            raise YstbError('integer %d is out of range' % value)
+        if value < 128:
+            self.new[ai] = b'B\x01\x00' + bytes([value])
+        else:
+            self.new[ai] = b'W\x02\x00' + struct.pack('<H', value)
+
+    def set_literal(self, offset, text):
+        """Replace the string token that starts at `offset` of the resources (see literals()), wherever it
+        sits: alone in an argument or inside an expression. Every argument range is mapped as for set_string."""
+        body = text if isinstance(text, bytes) else text.encode('cp932')
+        if b'"' in body:
+            raise YstbError('a compiled string cannot contain a double quote')
+        if not any(o == offset for o, _ in self.literals()):
+            raise YstbError('no string token at resource offset %d' % offset)
+        n = struct.unpack_from('<H', self.res, offset + 1)[0]
+        if len(body) + 2 > 0xFFFF:
+            raise YstbError('string too long')
+        self.lit[(offset, offset + 3 + n)] = b'M' + struct.pack('<H', len(body) + 2) + b'"' + body + b'"'
+
     def _edits(self):
         """Sorted [(old start, old end, new bytes)], one per replaced range."""
         by_range = {}
@@ -155,6 +224,9 @@ class Ystb:
             key = (a[3], a[3] + a[2])
             if by_range.setdefault(key, tok) != tok:
                 raise YstbError('two arguments share bytes but got different strings')
+        for key, tok in self.lit.items():
+            if by_range.setdefault(key, tok) != tok:
+                raise YstbError('a string was given two different texts')
         edits = sorted((s, e, t) for (s, e), t in by_range.items())
         for x, y in zip(edits, edits[1:]):
             if y[0] < x[1]:
@@ -194,6 +266,9 @@ class Ystb:
         for v, t, sz, off in self.args:
             if sz == 0 and off == 0:
                 raw_args += struct.pack('<HHII', v, t, 0, 0)
+                continue
+            if v == 0 and t == 0:   # a jump: `sz` is the target instruction, only the offset is a position
+                raw_args += struct.pack('<HHII', v, t, sz, mp(off))
                 continue
             ns, ne = mp(off), mp(off + sz)
             raw_args += struct.pack('<HHII', v, t, ne - ns, ns)

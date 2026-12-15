@@ -24,6 +24,10 @@ HAS_TEXT = re.compile(r'[\u3040-\u30ff\u3400-\u9fffA-Za-z\uff21-\uff3a\uff41-\uf
 CODE = re.compile(r'\\[A-Za-z]+(?:\(\d+\))?')
 JP = re.compile(r'[\u3040-\u30ff\u3400-\u9fff]')
 CLOSE = {'「': '」', '（': '）'}
+# what the backlog shows for a choice: BACKLOG_LABELS[0] + the chosen text + BACKLOG_CLOSE; the others are the
+# same label without a text (nothing chosen yet) - all strings of the compiled scripts
+BACKLOG_LABELS = ('＜選択肢：', '＜選択肢＞', '＜選択肢：未選択＞', '<選択肢>')
+BACKLOG_CLOSE = '＞'
 
 STORY_COLS = ['record_id', 'category', 'script', 'line_no', 'label', 'speaker_jp', 'speaker_vi',
               'bracket', 'jp_text', 'vi_text', 'voice', 'note']
