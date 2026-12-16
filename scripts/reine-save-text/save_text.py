@@ -8,6 +8,8 @@ the Japanese the Save / Load screens still show.
     python save_text.py exe   <exefs/main> --check
     python save_text.py exe   <exefs/main> --out <main out>
     python save_text.py exe   <exefs/main> --install [--backup-dir DIR]
+    python save_text.py saves <save folder of the game> --check
+    python save_text.py saves <save folder of the game> --apply [--backup-dir DIR]
 
 TWO STRINGS, TWO PLACES
     "新しいセーブデータ" (the label of an empty slot) is a plain UTF-8 string in the
@@ -23,10 +25,24 @@ TWO STRINGS, TWO PLACES
     block's own length, so no STCM2L pointer and no CPK offset moves. A title that is
     too long for its block is an error, never silently cut.
 
-WHAT THIS DOES NOT FIX
+SAVES THAT ALREADY EXIST
     The slot shows the title and the last dialogue line that were stored in the save
-    file when it was written. A save made before this patch keeps its Japanese title
-    until the player saves again in a chapter that has started since.
+    file when it was written, and loading a save brings its old title back (the title
+    function only runs when a chapter starts), so a save made before the patch keeps
+    its Japanese title however often it is loaded and saved again. `saves` rewrites
+    them in the save files themselves, same sizes, same NUL padding:
+
+      * the Japanese chapter title (GameData*.sav, SaveInfos.bin) becomes the TITLES
+        English, exactly like the script patch;
+      * SaveInfos.bin keeps the text of the last line; the mod's `#Scale[1.0]` tag in
+        front of the speaker name is cut off (the slot drawer prints tags raw). New
+        saves no longer get one once `reine-font/set_scale.py --strip` has run.
+
+    The game keeps two copies of a save (`<id>/0` and `<id>/1`; `0` is the committed one
+    and `1` is made from it when the game starts): both are patched. It refuses while
+    Ryujinx runs, and copies the whole folder to --backup-dir first.
+
+WHAT THIS DOES NOT FIX
     The 0xf0c8 calls with a title inside 390/490/590.DAT (chapter-pick lists) are not
     touched: their use was not traced.
 
@@ -37,9 +53,11 @@ install it after closing the emulator, or use --install, which refuses while it 
 """
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import sys
+import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 '..', '..', 'engines', 'otomate', 'tools'))
@@ -282,6 +300,92 @@ def do_exe(a):
         raise SystemExit('pass --out FILE or --install')
     return 0
 
+SCALE_TAG = re.compile(rb'(?<=\x00)((?:#Scale\[\d\.\d\])+)([^\x00]*)')
+TEXT_RUN = re.compile(rb'(?<=\x00)([^\x00]{6,300})(?=\x00)')
+TITLE_BYTES = {jp.encode('utf-8'): en for jp, en in TITLES.items()}
+
+
+def save_titles(data):
+    """Return (new_data, count): every whole NUL-delimited Japanese chapter title is replaced
+    by its English one, NUL-padded to the Japanese length plus its terminator."""
+    out = bytearray(data)
+    n = 0
+    for m in TEXT_RUN.finditer(data):
+        en = TITLE_BYTES.get(m.group(1))
+        if en is None:
+            continue
+        # the Japanese text and its own NUL: one title (Louis III) needs exactly that much
+        out[m.start():m.end() + 1] = pad_to(en, m.end() + 1 - m.start())
+        n += 1
+    return bytes(out), n
+
+
+def save_tags(data):
+    """Return (new_data, count): `#Scale[x.y]` runs at the start of a text are cut off, the
+    text moves left and the gap is NUL-filled."""
+    n = 0
+
+    def cut(m):
+        nonlocal n
+        n += 1
+        return m.group(2) + b'\x00' * len(m.group(1))
+
+    out = SCALE_TAG.sub(cut, data)
+    assert len(out) == len(data)
+    return out, n
+
+
+def plan_saves(root):
+    """[(path, old bytes, new bytes, titles, tags)] for every file under <root>/0 and <root>/1
+    (or <root> itself) that needs a change."""
+    dirs = [os.path.join(root, d) for d in ('0', '1') if os.path.isdir(os.path.join(root, d))]
+    dirs = dirs or [root]
+    plan = []
+    for d in dirs:
+        for name in sorted(os.listdir(d)):
+            full = os.path.join(d, name)
+            if not os.path.isfile(full):
+                continue
+            if not (name == 'SaveInfos.bin' or (name.startswith('GameData') and name.endswith('.sav'))):
+                continue
+            old = open(full, 'rb').read()
+            new, titles = save_titles(old)
+            tags = 0
+            if name == 'SaveInfos.bin':
+                new, tags = save_tags(new)
+            if new != old:
+                plan.append((full, old, new, titles, tags))
+    return plan
+
+
+def do_saves(a):
+    plan = plan_saves(a.path)
+    for full, _old, _new, titles, tags in plan:
+        print('  %-72s %d title(s), %d tag(s)' % (full, titles, tags))
+    print('%d file(s) to change' % len(plan))
+    if a.check or not plan:
+        return 0
+    if not a.apply:
+        raise SystemExit('pass --apply')
+    if ryujinx_running():
+        raise SystemExit('Ryujinx is running: close it first (it writes the save back when it quits)')
+    root = os.path.abspath(a.path)
+    stamp = time.strftime('%Y%m%d-%H%M%S')
+    dst = os.path.join(a.backup_dir, '%s.%s' % (os.path.basename(root.rstrip('\\/')), stamp))
+    shutil.copytree(root, dst)
+    print('backup ->', dst)
+    for full, old, new, _t, _g in plan:
+        if open(full, 'rb').read() != old:
+            raise SystemExit('%s changed while this ran; run again' % full)
+        with open(full, 'r+b') as fh:
+            fh.write(new)
+        if open(full, 'rb').read() != new:
+            raise SystemExit('read-back differs: %s' % full)
+    if plan_saves(a.path):
+        raise SystemExit('read-back check failed: something is still left to change')
+    print('%d file(s) written, read back clean' % len(plan))
+    return 0
+
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
@@ -297,8 +401,14 @@ def main(argv=None):
     e.add_argument('--out')
     e.add_argument('--install', action='store_true')
     e.add_argument('--backup-dir')
+    v = sub.add_parser('saves', help='fix the title and the tag in the save files that exist already')
+    v.add_argument('path', help='the game\'s save folder (holds 0/ and 1/), e.g. '
+                                '%%APPDATA%%/Ryujinx/bis/user/save/0000000000000005')
+    v.add_argument('--check', action='store_true')
+    v.add_argument('--apply', action='store_true')
+    v.add_argument('--backup-dir', default='C:/Otome/_backup_reine_saves')
     a = ap.parse_args(argv)
-    return do_story(a) if a.cmd == 'story' else do_exe(a)
+    return {'story': do_story, 'exe': do_exe, 'saves': do_saves}[a.cmd](a)
 
 
 if __name__ == '__main__':
