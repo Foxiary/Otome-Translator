@@ -40,6 +40,40 @@ for bad in (b'nothing here', blob + jp + b'\x00', b'x' + jp + b'\x00'):
         pass
     else:
         raise AssertionError('accepted %r' % bad[:12])
+# an NSO keeps a SHA-256 per segment; editing .rodata must refresh it or the game won't start
+import hashlib
+import struct
+
+
+def make_nso(text, ro, data, flags=0x38):
+    head = bytearray(0x100)
+    head[0:4] = b'NSO0'
+    struct.pack_into('<I', head, 0x0C, flags)
+    off = 0x100
+    body = b''
+    for i, seg in enumerate((text, ro, data)):
+        struct.pack_into('<3I', head, 0x10 + 0x10 * i, off + len(body), 0, len(seg))
+        struct.pack_into('<I', head, 0x60 + 4 * i, len(seg))
+        head[0xA0 + 32 * i:0xC0 + 32 * i] = hashlib.sha256(seg).digest()
+        body += seg
+    return bytes(head) + body
+
+
+nso = make_nso(b'T' * 64, b'RO\x00' + jp + b'\x00' + b'\x00' * 9, b'D' * 32)
+assert st.fix_nso_hashes(nso) == (nso, [])               # a good NSO is left alone
+edited, state = st.swap_exe_string(nso)
+assert state == 'patched'
+fixed, stale = st.fix_nso_hashes(edited)
+assert stale == ['rodata'] and len(fixed) == len(edited)  # only the changed segment is stale
+assert st.fix_nso_hashes(fixed) == (fixed, [])
+assert fixed[:0xC0] == edited[:0xC0] and fixed[0xE0:] == edited[0xE0:]   # nothing else touched
+assert st.fix_nso_hashes(b'RO\x00raw dump') == (b'RO\x00raw dump', [])   # not an NSO: untouched
+try:
+    st.fix_nso_hashes(make_nso(b'T' * 8, b'R' * 8, b'D' * 8, flags=0x39))
+except ValueError:
+    pass
+else:
+    raise AssertionError('accepted a compressed NSO')
 # --- existing saves: title and tag, same size ---------------------------------------------
 jp_title = next(iter(st.TITLES))                       # the prologue title
 fld = b'\x00' * 8 + jp_title.encode('utf-8') + b'\x00' * 40

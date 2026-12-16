@@ -15,7 +15,9 @@ TWO STRINGS, TWO PLACES
     "新しいセーブデータ" (the label of an empty slot) is a plain UTF-8 string in the
     exe's .rodata, 27 bytes + NUL, with the next string right behind it. It becomes
     "New Save Data" padded with NULs, the same bytes the English fan TL has there,
-    so nothing else in the exe moves.
+    so nothing else in the exe moves. The exe is an NSO, which keeps a SHA-256 of each segment
+    in its header and is refused at start-up when one is wrong (Ryujinx: ResultLoaderInvalidNso),
+    so `exe` rewrites the .rodata hash too (fix_nso_hashes); `--check` also reports a stale hash.
 
     The chapter title that heads a used slot ("プロローグ－Ⅰ　天上の姫と、地上の騎士")
     is the first parameter of a call to the function at 0x1990 that every chapter
@@ -52,9 +54,11 @@ never changes). The exe can not be swapped while Ryujinx runs: write it with --o
 install it after closing the emulator, or use --install, which refuses while it runs.
 """
 import argparse
+import hashlib
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import time
@@ -186,6 +190,38 @@ def swap_exe_string(data, old=NEW_SAVE_JP, new=NEW_SAVE_EN):
     return bytes(out), 'patched'
 
 
+NSO_MAGIC = b'NSO0'
+NSO_SEGMENTS = ((0x10, 0xA0, 'text'), (0x20, 0xC0, 'rodata'), (0x30, 0xE0, 'data'))
+
+
+def fix_nso_hashes(data):
+    """Return (data, [segment names whose hash was stale]) for an NSO executable.
+
+    An NSO keeps a SHA-256 of each segment in its header and the loader checks it when the
+    header's flags (0x38) ask for it: change one byte of .rodata and the game does not start
+    (Ryujinx: ResultLoaderInvalidNso). So every edit of the exe has to end here.
+    Only an NSO that is stored uncompressed can be edited byte by byte, and the same bytes
+    are what the hash covers; a compressed one is refused. Anything that is not an NSO
+    (a raw dump of the segments) is returned as it is."""
+    if data[:4] != NSO_MAGIC:
+        return data, []
+    flags = struct.unpack_from('<I', data, 0x0C)[0]
+    if flags & 7:
+        raise ValueError('the NSO has a compressed segment (flags %#x): not supported' % flags)
+    out = bytearray(data)
+    stale = []
+    for idx, (hdr, hash_at, name) in enumerate(NSO_SEGMENTS):
+        foff, _moff, size = struct.unpack_from('<3I', data, hdr)
+        packed = struct.unpack_from('<I', data, 0x60 + 4 * idx)[0]
+        if packed != size or foff + size > len(data):
+            raise ValueError('%s: bad size in the NSO header' % name)
+        digest = hashlib.sha256(data[foff:foff + size]).digest()
+        if data[hash_at:hash_at + 32] != digest:
+            out[hash_at:hash_at + 32] = digest
+            stale.append(name)
+    return bytes(out), stale
+
+
 def title_edits(cpkfile):
     """[(entry name, offset inside the entry, block length, Japanese text)] for every call
     to the title function in every script of the CPK."""
@@ -273,8 +309,14 @@ def do_story(a):
 def do_exe(a):
     data = open(a.path, 'rb').read()
     new, state = swap_exe_string(data)
+    new, stale = fix_nso_hashes(new)
+    if state == 'already' and stale:
+        state = 'hash of %s is stale (the game would not start)' % ', '.join(stale)
+        todo = True
+    else:
+        todo = state == 'patched'
     print('%s: %s' % (a.path, 'needs patching' if (a.check and state == 'patched') else state))
-    if a.check or state == 'already':
+    if a.check or not todo:
         return 0
     if a.out:
         with open(a.out, 'wb') as fh:
@@ -295,6 +337,8 @@ def do_exe(a):
             fh.write(new)
         if open(a.path, 'rb').read() != new:
             raise SystemExit('read-back differs')
+        if fix_nso_hashes(new)[1]:
+            raise SystemExit('the NSO hashes are still stale after the write')
         print('installed')
     else:
         raise SystemExit('pass --out FILE or --install')
