@@ -50,6 +50,34 @@ Trạng thái 2026-12-16: 54 lệnh gọi đã ghi vào `STORY.cpk` đang cài (
 `C:\Otome\reine-vn-font\backup\STORY.before-question-text.cpk`), 2 chuỗi Help đã sửa
 (`SYSTEM.before-help-text.cpk`). Chưa xem trong game.
 
+## Hộp Có/Không sau khi chọn người: tên phải đứng sau (`target_conf.py`)
+
+Hộp hiện "GhislainBắt đầu câu chuyện?": exe ghép **tên + câu** bằng `snprintf(buf, 0x100, "%s%s", tên, câu)`
+(hàm 0x5F9A0, câu là `IDS_GAME_ADV_SELECT_TARGET_CONF`, record 11 của `DATABASE/strGame.gstr` trong
+`SYSTEM.cpk`; bản Anh dùng thứ tự này: "Ghislain" + "'s story is about to begin…"). Tiếng Việt cần tên ở
+cuối, nên chỉ sửa chuỗi là không đủ:
+
+* exe (IPS, 1 bản ghi 12 byte ở 0x5FAF8): câu hỏi trở thành chuỗi format, tên là tham số duy nhất —
+  `0x5F9F8 mov x4,x0 → mov x2,x0`, `0x5F9FC adrp x2` và `0x5FA00 add x2` (trỏ `"%s%s"`) → `nop`.
+* `SYSTEM.cpk`: câu → `Bắt đầu câu chuyện của %s?` (dài hơn 8 byte). `strGame.gstr` được dựng lại bằng
+  `gbnl.build()` và ghi tại chỗ: CPK căn entry theo 2048 byte, sau file có 308 byte đệm. Chỉ entry đó,
+  phần đệm và 2 ô kích thước trong TOC đổi; file giữ kích thước, nên chạy được khi Ryujinx đang mở.
+  Trước khi ghi, kết quả được so byte-by-byte với `CPK.repack()` cùng thay đổi.
+
+      python target_conf.py system <SYSTEM.cpk> --check
+      python target_conf.py system <SYSTEM.cpk> --in-place --backup-dir C:/Otome/reine-vn-font/backup
+      python target_conf.py exe <exefs/main> --check --merge-into <thư mục exefs của mod>
+      python target_conf.py exe <exefs/main> --merge-into <thư mục exefs của mod> --backup-dir ...
+
+Hai nửa đi cùng nhau. Lệch nhau thì không crash: chuỗi mới + exe gốc in nguyên "Ghislain…của %s?",
+exe mới + chuỗi cũ in câu hỏi không có tên. Trên Switch thật IPS phải nằm ở
+`atmosphere/exefs_patches/<thư mục>/<BUILD ID>.ips`, `SYSTEM.cpk` ở
+`atmosphere/contents/0100B5800C0E4000/romfs/CONTENTS/`.
+
+Trạng thái 2026-12-17: đã ghi vào `SYSTEM.cpk` và IPS đang cài (bản cũ: `SYSTEM.before-target-conf.cpk`,
+`61C457E1….ips.before-target-conf` trong `C:\Otome\reine-vn-font\backup`). Chưa xem trong game: cần
+khởi động lại game (database và exe chỉ được đọc lúc game bắt đầu).
+
 ## Việc còn lại cùng loại (chưa làm)
 
 So `STORY.cpk` đang cài với bản Anh còn ~520 chuỗi mà mod Việt để tiếng Nhật: 214 nhãn `0x52590`
