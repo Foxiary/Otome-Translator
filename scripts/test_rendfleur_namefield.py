@@ -74,6 +74,40 @@ def test_shift_keeps_the_marker_where_it_was():
             assert _marker_x(base, n, zero, sub) == _marker_x(nf.STOCK_BASE_X, n, 0xFFFE, 2)
 
 
+def _rec(off, data):
+    return off.to_bytes(3, 'big') + len(data).to_bytes(2, 'big') + data
+
+
+def test_merge_keeps_both_sets_and_is_idempotent():
+    mine = nf.ips(fake_nso())
+    theirs = b'PATCH' + _rec(0x1000F0, b'\x01\x02\x03\x04') + _rec(0x107240, b'\xAA' * 60) + b'EOF'
+    merged = nf.merge_ips(theirs, mine)
+    got = dict(nf.parse_ips(merged))
+    assert got[0x1000F0] == b'\x01\x02\x03\x04' and got[0x107240] == b'\xAA' * 60
+    assert {o: d for o, d in nf.parse_ips(mine)}.items() <= got.items()
+    assert len(got) == len(nf.parse_ips(mine)) + 2
+    assert [o for o, _d in nf.parse_ips(merged)] == sorted(got)        # sorted, no duplicates
+    assert nf.merge_ips(merged, mine) == merged                         # run again: same file
+
+
+def test_merge_replaces_my_old_words_after_a_new_shift():
+    nso = fake_nso()
+    old = nf.merge_ips(b'PATCH' + _rec(0x1000F0, b'\x00' * 4) + b'EOF', nf.ips(nso, shift=7))
+    new = nf.merge_ips(old, nf.ips(nso, shift=4))
+    assert dict(nf.parse_ips(new))[nf.BASE_SITE + nf.NSO_HEADER] == struct.pack('<I', nf.movz(8, 0x12A + 4, True))
+    assert len(nf.parse_ips(new)) == len(nf.parse_ips(old))
+
+
+def test_merge_refuses_a_foreign_overlap():
+    mine = nf.ips(fake_nso())
+    theirs = b'PATCH' + _rec(nf.PITCH_SITE + nf.NSO_HEADER - 4, b'\x00' * 8) + b'EOF'
+    try:
+        nf.merge_ips(theirs, mine)
+    except ValueError:
+        return
+    raise AssertionError('overlap not refused')
+
+
 def test_refuses_the_unknown():
     for bad in (fake_nso({nf.PITCH_SITE: 0}), fake_nso({nf.MODE_SITES[3]: 0xD503201F}),
                 fake_nso({nf.MARK_SUB_SITE: 0xD503201F})):

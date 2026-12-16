@@ -124,15 +124,26 @@ step instead, in place, 8 words:
       python name_field.py <exefs/main> --ips <dir>          # -> <BUILD ID>.ips, 80 bytes
       python name_field.py <exefs/main> --ips <dir> --pitch 40
 
-  The IPS goes in its own mod folder (`mods/contents/0100b5800c0e4000/rendfleur-name-field/exefs/`)
-  so it does not touch `vn-translation`'s `main` / IPS (`reine-text-step`). Restart the game after
-  installing - the exe is read at start-up. To remove it, delete the folder. Test:
+  **Install = merge into `vn-translation`'s IPS** (2026-12-16; it was a mod folder of its own,
+  `rendfleur-name-field`, before). Both patches carry the same file name, `<BUILD ID>.ips`, so the
+  records go into one file:
+
+      python name_field.py <vn-translation/exefs/main> --merge-into <vn-translation/exefs>
+
+  It keeps the other tool's records, replaces its own (so a new `--pitch` / `--shift` merges
+  cleanly), refuses any other overlap, and is a no-op when run twice. **`reine-text-step`'s
+  `--install` rewrites that IPS from scratch and drops these 11 words: run the merge again after
+  it** (check with `python name_field.py <main> --check`, which says `stock` for the exe itself,
+  and by looking for 17 records in the IPS: 6 text_step + 11 here). Restart the game after
+  merging - the exe is read at start-up. Backups of the IPS before the first merge and of the old
+  mod folder are in `C:\Otome\_backup_rendfleur_name_entry\`. Test:
   `python scripts/test_rendfleur_namefield.py`.
 * The unit of the spacing is the **layout unit, half a picture pixel**, not a pixel: the first
   try (82) stepped 164 px (155 on a 2000 px screenshot - letters at 673, 818, 979, 1128 ... while
   the underscores are 77.7 apart). 41 = 82 px; it matches the marker's `41 * n`. Stock mode 2 is
   `0.278 * (99 + 48)` = 40.9 units. The IPS loads in Ryujinx next to `vn-translation`'s (log:
-  `Matching IPS patch ... in 'rendfleur-name-field'`, 8 `Patching address offset` lines).
+  `Matching IPS patch ... in 'rendfleur-name-field'`, 8 `Patching address offset` lines; now the
+  same records come from the one `vn-translation` IPS).
 * **Centring (`--shift`, default 7 = 14 px).** The glyph is drawn from its left edge, so after the
   pitch fix the ink centres sat 8..18.5 px left of the underscore centres (14.6 on average, 7.7
   layout units, measured off the screenshot). The text is drawn at the shorts `[screen+0x40B8]`

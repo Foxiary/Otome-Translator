@@ -179,6 +179,39 @@ def apply_ips(text, ips_bytes):
     return bytes(t)
 
 
+def parse_ips(data):
+    """[(offset incl. the 0x100 header, bytes)] of a plain IPS (no RLE records)."""
+    if data[:5] != b'PATCH' or data[-3:] != b'EOF':
+        raise ValueError('not an IPS file')
+    out, p = [], 5
+    while data[p:p + 3] != b'EOF':
+        off = int.from_bytes(data[p:p + 3], 'big')
+        n = int.from_bytes(data[p + 3:p + 5], 'big')
+        if n == 0:
+            raise ValueError('RLE record at %#x - not supported' % off)
+        out.append((off, data[p + 5:p + 5 + n]))
+        p += 5 + n
+    return out
+
+
+def merge_ips(base, mine):
+    """`base` (another tool's IPS, e.g. text_step.py's) plus `mine`, as one IPS.
+
+    Records of `base` that sit exactly on one of my 4-byte sites are replaced (so merging again
+    after changing --pitch / --shift just works); any other overlap is an error."""
+    mine_recs = parse_ips(mine)
+    mine_at = {o for o, _d in mine_recs}
+    keep = [(o, d) for o, d in parse_ips(base) if not (o in mine_at and len(d) == 4)]
+    for o, d in keep:
+        for mo, md in mine_recs:
+            if o < mo + len(md) and mo < o + len(d):
+                raise ValueError('record at %#x (%d bytes) overlaps my site %#x' % (o, len(d), mo))
+    out = bytearray(b'PATCH')
+    for o, d in sorted(keep + mine_recs):
+        out += o.to_bytes(3, 'big') + len(d).to_bytes(2, 'big') + d
+    return bytes(out + b'EOF')
+
+
 def main():
     ap = argparse.ArgumentParser(description='name field: one letter per underscore (Reine des Fleurs exefs/main)')
     ap.add_argument('nso', help='exefs/main of 0100B5800C0E4000 v0 (stock, or the vn-translation one)')
@@ -189,6 +222,9 @@ def main():
     ap.add_argument('--shift', type=int, default=DEFAULT_SHIFT,
                     help='move the name field right by N layout units (= 2N px) so the letters sit in the '
                          'middle of their underscores; the marker stays put. 0 = off. Default %d' % DEFAULT_SHIFT)
+    ap.add_argument('--merge-into', metavar='PATH',
+                    help='add my records to an existing IPS (a file, or a directory holding <BUILD ID>.ips) '
+                         'instead of writing a new one; run it again after that IPS was regenerated')
     a = ap.parse_args()
 
     nso = open(a.nso, 'rb').read()
@@ -197,10 +233,21 @@ def main():
     if isinstance(st, list):
         print('!! ' + '; '.join('%#x holds %08x, expected %08x' % s for s in st))
         return 1
-    if a.check or not a.ips:
+    if a.check or not (a.ips or a.merge_into):
         print(st)
         return 0
     data = ips(nso, a.pitch, a.shift)
+    if a.merge_into:
+        path = a.merge_into
+        if os.path.isdir(path):
+            path = os.path.join(path, BUILD_ID.upper() + '.ips')
+        merged = merge_ips(open(path, 'rb').read(), data)
+        tmp = path + '.tmp'
+        with open(tmp, 'wb') as fh:
+            fh.write(merged)
+        os.replace(tmp, path)
+        print('main is %s; merged %d words into %s (%d bytes)' % (st, len(patches(a.pitch, a.shift)), path, len(merged)))
+        return 0
     path = a.ips
     if os.path.isdir(path) or path.endswith(('/', '\\')):
         os.makedirs(path, exist_ok=True)
