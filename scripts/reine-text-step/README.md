@@ -1,0 +1,72 @@
+# Khoảng cách chữ của Reine des Fleurs bản Việt hoá (JP ROM)
+
+Mod Việt hoá của `0100B5800C0E4000` (bản JP, v0) vẽ chữ trên màn Option/UI trong ô cố định: mỗi
+chữ có dấu (đa byte) chiếm trọn một `size`, chữ ASCII chiếm một tỉ lệ cố định, nên "Cài đặt" thành
+`C à i  đ ặ t` và nhãn "Quyết định" đè lên nút Cancel. Cùng routine với Collar×Malice VI và
+Code:Realize CHT; `text_step.py` sửa đúng chỗ đó cho build ID `61C457E1…0000` của Reine.
+
+Cách làm giống `engines/otomate/tools/textstep.py` (Virche), không giống CxM/CR: nhánh "cờ kerning
+xóa" của drawer 1 được viết lại thành `bước = size/getSize() × advance` cho mọi chữ, pass xuống
+dòng dùng ước lượng tỉ lệ, và text slot save/load bước theo advance của chính chữ. **Không** trừ
+12 đơn vị như CxM/CR vì font của mod đóng gói sát khung mực (advance − ink ≈ 2–9). 17 word, mỗi chỗ
+đều kiểm tra word cũ; chạy lại trên file đã vá thì không đổi gì, file nửa vá thì từ chối.
+
+    python text_step.py <main gốc> --check
+    python text_step.py <main gốc> <main mới>
+    python text_step.py <main gốc> --ips <thư mục>        # ra <BUILD ID>.ips
+    python text_step.py <main gốc> --ips <thư mục> --install
+
+`<main gốc>` là `exefs/main` của NSP JP v0 (`python engines/otomate/tools/exefs.py extract <nsp> <thư mục>`).
+`--install` ghi `main`/`.ips` vào `%APPDATA%\Ryujinx\mods\contents\0100b5800c0e4000\<mod-name>\exefs`
+(mặc định `vn-translation`); xoá thư mục đó là gỡ. Chỉ cài khi game đã tắt.
+
+**`--tighten N`** (mặc định 0): trừ N cột bitmap của font khỏi bước của mọi chữ trên màn UI
+(nhánh cờ xóa của drawer 1: Option, dòng help, hộp xác nhận, thông báo tự lưu). Thoại truyện đi
+đường cờ-bật nên không đổi. Bước ngắn hơn bề rộng glyph thì quad của chữ sau đè lên mép phải
+chữ trước; với font có viền đen 2 cột (`ffugen --stroke 2 --fit-advance`) mép đó chỉ là viền, viền
+của chữ sau tô lên viền chữ trước, hai chữ sát nhau mà không dính. Kiểm trên toàn bộ 34.596 cặp
+chữ Latin + Việt: N=2 không tô đè lên pixel sáng nào; N=3 đã tô đè 1.147 cặp (chủ yếu `A…`),
+N=4 là 2.013 cặp (một vài px viền của chữ sau tô lên mép chữ trước, chưa tới mức dính chữ).
+N=2,5 cho kết quả giống hệt font dựng `--clip-outline 2` (độ rộng dòng Option lệch 5 px trên 520), nên
+người dùng nhìn thấy "y chang"; N=5 là mức bắt đầu thấy rõ (dòng ngắn hơn khoảng 7%). **Đừng dùng cùng font dựng với `--clip-outline`** vì font đó
+đã cắt viền rồi, trừ thêm sẽ đè lên nét chữ. Chạy được trên `main` đã vá bằng bất kỳ N nào
+(tự nhận ra N cũ và ghi lại), IPS vẫn áp lên `main` gốc.
+
+    python text_step.py <main> <main mới> --tighten 2.5 --ips <thư mục>
+
+**`--tighten-set N`** (mặc định không đụng): cùng việc ấy cho nhánh cờ-BẬT của record builder, là
+nhánh mà menu Option và dòng help thật sự đi qua (`--tighten` chỉ sửa nhánh cờ-xóa nên ảnh Option y hệt
+qua ba lần thử 2,5 → 5). Ở nhánh này chữ một byte (ASCII) bước `size × advance / [font+0x10]` nhưng
+được vẽ rộng `size × advance / getSize()`; với font này hệ số ~101/92, nên "c n h g a m e t" hở thêm
+khoảng 3 px (ở cửa sổ 2000 px), chữ có dấu thì đúng. `--tighten-set 0` chỉ sửa chỗ ấy, N > 0 trừ thêm
+N cột như `--tighten`.
+
+**`--overlap`** (mặc định tắt): **không có nó thì `--tighten`/`--tighten-set` chỉ làm chữ hẹp lại chứ không làm
+chữ sát lại.** Bộ vẽ glyph (`0x106880`) so bề rộng glyph (`scale × advance`) với bước (`[rec+0x38]`): hẹp hơn
+bước thì căn giữa trong ô, **rộng hơn thì ép vừa ô** (`fcvtzs w8,s0` ở `0x1068f8`, quad = ô). Nên bước ngắn
+đi N cột chỉ co nét chữ ngang ~N/adv, khe giữa các chữ co theo cùng tỉ lệ, mắt thấy "chữ hẹp lại mà kerning
+vẫn vậy". Kiểm chứng trên ảnh Option: sau `--tighten-set 5` mọi chữ rộng nét giảm ~10% (25→22, 16→13 px…),
+và bản thử `--squeeze` (nhân thêm bước 0,875, đã bỏ) cũng chỉ co chữ thêm 10% nữa. `--overlap` đổi một
+lệnh `fcvtzs w8,s0 → w8,s2`: glyph rộng hơn bước giữ nguyên bề rộng của nó và tràn sang ô kế, chữ sau vẽ
+đè viền chữ trước đúng như thiết kế của `--tighten`. Drawer 2 (thoại) có bước `scale × (advance + giãn)` ≥ glyph
+nên không bao giờ vào nhánh ép, không đổi.
+
+    python text_step.py <main> <main mới> --tighten 4 --tighten-set 4 --overlap --ips <thư mục>
+
+Dựng thử (bitmap font + bảng màu thật trong file, bước `0,52 × (adv − N)`): N = 3 và 4 đẹp và rõ chữ,
+N = 5 bắt đầu sát ("Quyết định"). Nhánh cờ-bật là nhánh UI (Option, help); thoại không đổi. Bản cũ ở
+`C:\Otome\reine-vn-font\backup\exefs\` (`main.tighten4-set4-squeeze875` là bản `--squeeze`).
+
+Chỗ còn hở kiểu "def ault", "Quyế t", "t h" là hình dạng glyph (móc f, ngang chữ t, dấu của ế phình ra
+bên phải thân chữ): font đóng gói advance = hộp mực, mà engine cắt mực ngoài advance, nên chỉ vẽ lại glyph
+mới sửa được, bước đều tay không chạm tới.
+
+Ba chỗ CxM đưa về 0 (`ldr s1,[x19,#0x4c]` ở 0x107450 / 0x1074ac, `[x19,#0x15c]` ở 0x107840) là khoảng cách
+chữ riêng của từng đối tượng; fit trên ảnh Option cho phần thừa ≈ 0 nên chưa động tới.
+
+Test: `python scripts/test_reine_textstep.py`.
+
+Trạng thái 2026-12-16: kiểm tra tĩnh (từng word, hash SHA256, IPS áp lên .text gốc ra đúng .text
+đã vá). **Chưa chạy trong game** — cần mở Option, dòng help, save/load, hộp xác nhận và xem chữ
+xuống dòng sớm hơn bao nhiêu (ước lượng dòng dùng advance ASCII lớn nhất nên dư khoảng 20–30%).
+Nếu vẫn thấy rộng/hẹp thì chỉnh thêm như CxM (trừ một lượng nhỏ mỗi bước).

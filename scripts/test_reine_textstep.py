@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""reine-text-step/text_step.py rewrites exactly its own words of an NSO's .text and keeps the file loadable."""
+import hashlib
+import importlib.util
+import struct
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+TOOLS = HERE.parent / 'engines' / 'otomate' / 'tools'
+sys.path.insert(0, str(TOOLS))
+spec = importlib.util.spec_from_file_location('text_step', HERE / 'reine-text-step' / 'text_step.py')
+ts = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ts)
+from exefs import nso_segments                              # noqa: E402
+
+TEXT_SIZE = 0x110000
+
+
+def fake_nso(text_words=None, build_id=ts.BUILD_ID):
+    """An uncompressed NSO whose .text holds the stock word at every patch site."""
+    text = bytearray(TEXT_SIZE)
+    for addr, old, _new, _why in ts.PATCHES:
+        struct.pack_into('<I', text, addr, old)
+    for addr, word in ts._STOCK.items():                # every site any variant touches, stock
+        struct.pack_into('<I', text, addr, word)
+    for addr, word in (text_words or {}).items():
+        struct.pack_into('<I', text, addr, word)
+    rodata, data = b'ro' * 0x100, b'da' * 0x80
+    head = bytearray(0x100)
+    head[:4] = b'NSO0'
+    struct.pack_into('<I', head, 0x0C, 0x38)                 # uncompressed, three hashes
+    head[0x40:0x54] = bytes.fromhex(build_id)
+    off = 0x100
+    for i, (seg, mem) in enumerate(((bytes(text), 0), (rodata, 0x112000), (data, 0x114000))):
+        struct.pack_into('<3I', head, 0x10 + 0x10 * i, off, mem, len(seg))
+        struct.pack_into('<I', head, 0x60 + 4 * i, len(seg))
+        head[0xA0 + 0x20 * i:0xC0 + 0x20 * i] = hashlib.sha256(seg).digest()
+        off += len(seg)
+    return bytes(head) + bytes(text) + rodata + data
+
+
+def refuses(nso, needle):
+    try:
+        ts.apply(nso)
+    except ValueError as err:
+        assert needle in str(err), err
+        return
+    raise AssertionError('expected a ValueError containing %r' % needle)
+
+
+def main():
+    stock = fake_nso()
+    produced, start = ts.apply(stock)
+    assert start == 'stock', start
+    assert ts.verify(stock, produced) is None
+
+    before, after = dict(nso_segments(stock)), dict(nso_segments(produced))
+    assert after['rodata'] == before['rodata'] and after['data'] == before['data']
+    changed = [o for o in range(0, TEXT_SIZE, 4)
+               if before['text'][o:o + 4] != after['text'][o:o + 4]]
+    assert changed == sorted(a for a, _o, _n, _w in ts.PATCHES), [hex(c) for c in changed]
+    for addr, _old, new, _why in ts.PATCHES:
+        assert struct.unpack_from('<I', after['text'], addr)[0] == new, hex(addr)
+    for i, name in enumerate(('text', 'rodata', 'data')):
+        assert produced[0xA0 + 0x20 * i:0xC0 + 0x20 * i] == hashlib.sha256(after[name]).digest(), name
+
+    # The two branches: the flag-clear block jumps to the stock merge point 0x107174, the
+    # line pass to the proportional estimate at 0x1073C8.
+    assert ts.b(0x107108, 0x107174) == 0x1400001B and ts.b(0x10738C, 0x1073C8) == 0x1400000F
+
+    # The IPS patch holds exactly the patched words, at address + 0x100, and applying it
+    # to the stock .text gives the patched .text.
+    ips = ts.ips(stock)
+    assert ips[:5] == b'PATCH' and ips[-3:] == b'EOF'
+    text, pos = bytearray(before['text']), 5
+    while ips[pos:pos + 3] != b'EOF':
+        off = int.from_bytes(ips[pos:pos + 3], 'big') - 0x100
+        size = int.from_bytes(ips[pos + 3:pos + 5], 'big')
+        text[off:off + size] = ips[pos + 5:pos + 5 + size]
+        pos += 5 + size
+    assert bytes(text) == after['text']
+
+    # Re-running changes nothing, and is recognised as such.
+    again, start = ts.apply(produced)
+    assert start == 'patched' and again == produced
+
+    # A different build, an unknown word, or a half-patched file is refused, never edited.
+    refuses(fake_nso(build_id='00' * 20), 'build id')
+    refuses(fake_nso({0x10738C: 0xDEADBEEF}), '0x10738c')
+    half = fake_nso({0x10738C: ts.b(0x10738C, 0x1073C8)})
+    refuses(half, 'some sites are patched')
+    # --tighten N: the same sites, the flag-clear block rewritten to step by advance - N.
+    assert ts.fmov_imm(1, 2.0) == 0x1E201001 and ts.fmov_imm(1, 3.0) == 0x1E211001
+    assert ts.fmov_imm(1, 1.0) == 0x1E2E1001 and ts.fmov_imm(1, 2.5) == 0x1E209001
+    try:
+        ts.fmov_imm(1, 2.3)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('2.3 has no 8-bit immediate')
+    assert [a for a, _o, _n, _w in ts.patches(2)] == [a for a, _o, _n, _w in ts.PATCHES]
+    for n in (1, 2, 3.5):
+        tight, start = ts.apply(stock, n)
+        assert start == 'stock' and ts.verify(stock, tight, n) is None, n
+        text = dict(nso_segments(tight))['text']
+        assert ts.detect(text) == ('patched', n)
+        assert struct.unpack_from('<I', text, 0x1070FC)[0] == ts.fmov_imm(1, float(n))
+        assert struct.unpack_from('<I', text, 0x107100)[0] == 0x1E213842          # fsub s2,s2,s1
+        assert struct.unpack_from('<I', text, 0x107110)[0] == ts.b(0x107110, 0x107174)
+        # the line pass and the save slot words do not depend on n
+        for addr in (0x10738C, 0x0FDE44):
+            assert struct.unpack_from('<I', text, addr)[0] == struct.unpack_from('<I', after['text'], addr)[0]
+        # tightened -> plain gives exactly the plain patch, and the other way round
+        plain, start = ts.apply(tight, 0)
+        assert start == 'patched' and plain == produced
+        assert ts.apply(produced, n)[0] == tight
+        # the IPS for n applied to the stock .text is the tightened .text
+        tips = ts.ips(stock, n)
+        tt, pos = bytearray(before['text']), 5
+        while tips[pos:pos + 3] != b'EOF':
+            off = int.from_bytes(tips[pos:pos + 3], 'big') - 0x100
+            size = int.from_bytes(tips[pos + 3:pos + 5], 'big')
+            tt[off:off + size] = tips[pos + 5:pos + 5 + size]
+            pos += 5 + size
+        assert bytes(tt) == text
+    # a tightened file with one block word altered is refused, not guessed at
+    tight2 = bytearray(dict(nso_segments(ts.apply(stock, 2)[0]))['text'])
+    struct.pack_into('<I', tight2, 0x107100, 0xDEADBEEF)
+    try:
+        ts.detect(tight2)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('altered tightened block accepted')
+    # --tighten-set: the flag-set path (Option menu) - ASCII steps getSize() like every other
+    # letter, and N columns come off every advance. None leaves those two sites stock.
+    assert ts.patches(0, None) == ts.PATCHES
+    assert [a for a, _o, _n, _w in ts.patches(5, 5)] == sorted(
+        [a for a, _o, _n, _w in ts.PATCHES] + [0x107140, 0x107148])
+    for n, m in ((0, 0), (5, 5), (2.5, 0), (0, 3), (5, None)):
+        prod, start = ts.apply(stock, n, m)
+        assert start == 'stock' and ts.verify(stock, prod, n, m) is None, (n, m)
+        text = dict(nso_segments(prod))['text']
+        assert ts.detect_full(text) == ('patched', n, m, False), (n, m)
+        w0, w1 = (struct.unpack_from('<I', text, 0x107140)[0], struct.unpack_from('<I', text, 0x107148)[0])
+        if m is None:
+            assert (w0, w1) == (0x39400668, 0x34000068)             # stock ldrb / cbz
+        elif m == 0:
+            assert (w0, w1) == (ts.NOP, ts.NOP)
+        else:
+            assert (w0, w1) == (ts.fmov_imm(1, float(m)), 0x1E213929)   # fmov s1,#m ; fsub s9,s9,s1
+        # every variant converts to every other one and back, through the same bytes
+        other, st2 = ts.apply(prod, 2, 1)
+        assert st2 == 'patched' and ts.verify(stock, other, 2, 1) is None
+        assert ts.apply(other, n, m)[0] == prod
+        tips = ts.ips(stock, n, m)
+        tt, pos = bytearray(before['text']), 5
+        while tips[pos:pos + 3] != b'EOF':
+            off = int.from_bytes(tips[pos:pos + 3], 'big') - 0x100
+            size = int.from_bytes(tips[pos + 3:pos + 5], 'big')
+            tt[off:off + size] = tips[pos + 5:pos + 5 + size]
+            pos += 5 + size
+        assert bytes(tt) == text, (n, m)
+    # --overlap: the glyph drawer keeps a glyph's own width when its step is shorter
+    assert ts.patches(4, 4, False) == ts.patches(4, 4)
+    assert [x for x in ts.patches(4, 4, True) if x not in ts.patches(4, 4)] == [
+        (0x1068F8, 0x1E380008, 0x1E380048, 'fcvtzs w8,s0 -> fcvtzs w8,s2  (a glyph wider than its step keeps its width)')]
+    for n, m, o in ((4, 4, True), (0, None, True), (4, None, True), (0, 0, True), (2.5, 3, False)):
+        prod, start = ts.apply(stock, n, m, o)
+        assert start == 'stock' and ts.verify(stock, prod, n, m, o) is None, (n, m, o)
+        text = dict(nso_segments(prod))['text']
+        assert ts.detect_full(text) == ('patched', n, m, o), (n, m, o)
+        assert struct.unpack_from('<I', text, 0x1068F8)[0] == (0x1E380048 if o else 0x1E380008)
+        # round trip through other variants and back
+        other, st2 = ts.apply(prod, 0, 0, not o)
+        assert st2 == 'patched' and ts.verify(stock, other, 0, 0, not o) is None
+        assert ts.apply(other, n, m, o)[0] == prod
+        tips = ts.ips(stock, n, m, o)
+        tt, pos = bytearray(before['text']), 5
+        while tips[pos:pos + 3] != b'EOF':
+            off = int.from_bytes(tips[pos:pos + 3], 'big') - 0x100
+            size = int.from_bytes(tips[pos + 3:pos + 5], 'big')
+            tt[off:off + size] = tips[pos + 5:pos + 5 + size]
+            pos += 5 + size
+        assert bytes(tt) == text, (n, m, o)
+    # the drawer word is a site like any other: altered, the file is refused
+    refuses(fake_nso({0x1068F8: 0xDEADBEEF}), 'not stock and not a variant')
+    # a stock file with only one flag-set site altered is refused
+    refuses(fake_nso({0x107148: 0xDEADBEEF}), 'not stock and not a variant')
+    print('reine text_step assertions passed')
+
+
+if __name__ == '__main__':
+    main()
