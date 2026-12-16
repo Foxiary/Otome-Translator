@@ -24,4 +24,24 @@ for bad in ('1', '10.0', '1.00', 'x.y', ''):
         pass
     else:
         raise AssertionError('accepted %r' % bad)
+# --- strip: the leading tag goes, the block keeps its length ---------------------------------
+blob = (b'\x00#Scale[1.0]Violette\x00\x00\x00' b'\x00#Scale[1.0]#Scale[1.5]Big\x00'
+        b'\x00a#Scale[1.0]mid\x00' b'\x00#Scale[0.8]other\x00' b'\x00#Scale[1.0]\x00')
+out, n = ss.strip(blob, '1.0')
+assert len(out) == len(blob) and n == 3 + 0         # Violette, the pair's first tag, the empty one
+assert out.startswith(b'\x00Violette\x00')
+assert b'\x00#Scale[1.5]Big\x00' in out             # a tag that follows another one stays and wins
+assert b'a#Scale[1.0]mid' in out                     # mid-text is left alone
+assert b'#Scale[0.8]other' in out                    # other values are left alone
+assert out.count(b'#Scale[1.0]') == 1                # only the one in the middle of a text remains
+assert ss.strip(out, '1.0') == (out, 0)             # idempotent
+# two tags in a row both go
+assert ss.strip(b'\x00#Scale[1.0]#Scale[1.0]x\x00', '1.0')[0] == b'\x00x' + b'\x00' * 23 + b'\x00' * 0
+for bad in ('1', '1.00', ''):
+    try:
+        ss.strip(blob, bad)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('accepted %r' % bad)
 print('reine set_scale assertions passed')

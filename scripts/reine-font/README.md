@@ -105,6 +105,21 @@ giữ mở (không đổi tên được). Công cụ từ chối chạy nếu s�
 CPK (có mục bị nén). Thẻ `[1.5]`, `[1.3]`, `[0.8]`, `[1.4]` hiếm hoi trong script được giữ nguyên.
 Chạy lại sau mỗi lần bản dịch được áp lại, vì công cụ dịch của mod sẽ ghi lại thẻ 0.7.
 
+### `--strip`: bỏ hẳn thẻ `#Scale[1.0]` ở đầu khối chữ
+
+    python scripts/reine-font/set_scale.py <STORY.cpk của mod> --strip --check
+    python scripts/reine-font/set_scale.py <STORY.cpk của mod> --strip --in-place
+
+Ô Save/Load in tên người nói của dòng cuối **nguyên văn**, nên `#Scale[1.0]Violette` hiện ra trong ô
+(phần dòng thoại thì engine đã gỡ thẻ). Ở 1.0 thẻ chỉ lặp lại cỡ mặc định của engine (script JP
+không có thẻ nào ở đầu khối, và đo trên ảnh: 0,7 → 23,1 px một dòng, JP 33 px), nên cắt nó đi cho
+cùng hình chữ. Chữ dời trái đè lên thẻ, phần thừa đệm NUL đúng độ dài cũ của khối: kích thước file,
+header khối và mọi offset không đổi. Mỗi thẻ cắt phải nằm đầu một khối dữ liệu STCM2L thật (header
+`nwords, 1, length = 4·nwords`), khối còn đúng chữ trần + NUL, và script vẫn đi hết như cũ; sai một
+chỗ thì không ghi gì. 90.858 thẻ, 184 file. Mười tám thẻ còn lại (`#Scale[1.5]`… của script JP,
+đứng sau thẻ khác hoặc giá trị khác 1.0) giữ nguyên. Sau khi cắt, `set_scale.py --to` không còn
+thẻ nào để đổi: muốn chữ to/nhỏ khác JP phải thêm thẻ lại.
+
 Trạng thái 2026-12-16: `SYSTEM.cpk` mới ~130 MB (cpk.py ghi file thay thế không nén); từng mục
 ngoài hai font đã đối chiếu byte-by-byte với bản đang cài. `STORY.cpk` đã đặt `#Scale[1.0]` (bản
 trước khi đổi ở `C:\Otome\reine-vn-font\backup\STORY.before-scale.cpk`). `exefs/main` + `.ips`
