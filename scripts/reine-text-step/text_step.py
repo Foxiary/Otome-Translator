@@ -170,8 +170,19 @@ _STOCK.update(_SET_STOCK)
 _OVERLAP_STOCK = {0x1068F8: 0x1E380008}      # fcvtzs w8,s0
 _STOCK.update(_OVERLAP_STOCK)
 
+# Per-object letter spacing: the text object's [+0x15c] (set together with the line
+# spacing [+0x160] by 0x1094f0) is added to the pen after every letter, and its copy in
+# the line state [+0x4c] to the wrap pass's estimate and line width. Japanese screens use
+# it for wide-set kana (the "letter" screen: ~15 px between Latin letters at 2000 px).
+# CxM-VI zeroes the same three reads (0x17c2d0, 0x17c32c, 0x17c720).
+_SPACING_STOCK = {0x107450: 0xBD404E61,      # ldr s1,[x19,#0x4c]   wrap pass: pen + estimate + spacing
+                  0x1074AC: 0xBD404E61,      # ldr s1,[x19,#0x4c]   wrap pass: line width
+                  0x107840: 0xBD415E61}      # ldr s1,[x19,#0x15c]  position pass: pen += step + spacing
+_STOCK.update(_SPACING_STOCK)
+FMOV_S1_WZR = 0x1E2703E1
 
-def patches(tighten=0, tighten_set=None, overlap=False):
+
+def patches(tighten=0, tighten_set=None, overlap=False, zero_spacing=False):
     """The patch list.
 
     `tighten` = font columns taken off the pen step of every letter on the flag-clear
@@ -195,6 +206,9 @@ def patches(tighten=0, tighten_set=None, overlap=False):
     `overlap` patches the drawer so a glyph keeps its own width when the step is shorter.
     Drawer 2 (dialogue, layout text) steps by scale * (advance + spacing) >= the glyph and
     never takes that branch, so it is unchanged.
+
+    `zero_spacing` drops the per-object letter spacing (see _SPACING_STOCK) from the pen and
+    from the wrap pass, as CxM-VI does.
     """
     out = _patches_clear(tighten)
     if tighten_set is not None:
@@ -211,6 +225,9 @@ def patches(tighten=0, tighten_set=None, overlap=False):
     if overlap:
         out.append((0x1068F8, _OVERLAP_STOCK[0x1068F8], 0x1E380048,
                     'fcvtzs w8,s0 -> fcvtzs w8,s2  (a glyph wider than its step keeps its width)'))
+    if zero_spacing:
+        out += [(addr, old, FMOV_S1_WZR, 'ldr s1,[x19,#%#x] -> fmov s1,wzr  (no per-object letter spacing)'
+                 % (0x15C if addr == 0x107840 else 0x4C)) for addr, old in sorted(_SPACING_STOCK.items())]
     return sorted(out)
 
 
@@ -278,17 +295,18 @@ def _matches(text, plist):
 
 
 def detect_full(text):
-    """(state, tighten, tighten_set, overlap) of a main's .text: ('stock', 0, None, False), or
-    ('patched', n, m, o) with the values it was built with (m None = flag-set path untouched).
+    """(state, tighten, tighten_set, overlap, zero_spacing) of a main's .text:
+    ('stock', 0, None, False, False), or ('patched', n, m, o, z) with the values it was built
+    with (m None = flag-set path untouched).
     Every known site must hold exactly what that variant writes (or its stock word);
     anything else is refused."""
     if _matches(text, []):
-        return 'stock', 0, None, False
-    for o in (False, True):
+        return 'stock', 0, None, False, False
+    for z, o in ((False, False), (False, True), (True, False), (True, True)):
         for m in [None, 0] + TIGHTEN_CANDIDATES:
             for n in [0] + TIGHTEN_CANDIDATES:
-                if _matches(text, patches(n, m, o)):
-                    return 'patched', n, m, o
+                if _matches(text, patches(n, m, o, z)):
+                    return 'patched', n, m, o, z
     first = state(text, _BASE)
     if first == 'mixed':
         raise ValueError('some sites are patched and some are not - refusing to guess')
@@ -303,7 +321,7 @@ def detect(text):
     return detect_full(text)[:2]
 
 
-def patched_text(original, tighten=0, tighten_set=None, overlap=False):
+def patched_text(original, tighten=0, tighten_set=None, overlap=False, zero_spacing=False):
     """(patched .text bytes, state it started in, the other segments)."""
     check_build(original)
     segs = dict(nso_segments(original))
@@ -312,19 +330,19 @@ def patched_text(original, tighten=0, tighten_set=None, overlap=False):
     # back to stock first, so a site the new variant does not touch is not left behind
     for addr, old in _STOCK.items():
         struct.pack_into('<I', text, addr, old)
-    for addr, _old, new, _why in patches(tighten, tighten_set, overlap):
+    for addr, _old, new, _why in patches(tighten, tighten_set, overlap, zero_spacing):
         struct.pack_into('<I', text, addr, new)
     segs['text'] = bytes(text)
     return segs, start
 
 
-def apply(original, tighten=0, tighten_set=None, overlap=False):
+def apply(original, tighten=0, tighten_set=None, overlap=False, zero_spacing=False):
     """(new NSO bytes, state it started in)."""
-    segs, start = patched_text(original, tighten, tighten_set, overlap)
+    segs, start = patched_text(original, tighten, tighten_set, overlap, zero_spacing)
     return build(original, segs), start
 
 
-def verify(original, produced, tighten=0, tighten_set=None, overlap=False):
+def verify(original, produced, tighten=0, tighten_set=None, overlap=False, zero_spacing=False):
     """Re-read `produced`: None when it is exactly `original` plus the patches."""
     before = dict(nso_segments(original))
     after = dict(nso_segments(produced))
@@ -333,7 +351,7 @@ def verify(original, produced, tighten=0, tighten_set=None, overlap=False):
     a, b_ = before['text'], after['text']
     if len(a) != len(b_):
         return '.text changed size'
-    sites = {addr: new for addr, _o, new, _w in patches(tighten, tighten_set, overlap)}
+    sites = {addr: new for addr, _o, new, _w in patches(tighten, tighten_set, overlap, zero_spacing)}
     for off in range(0, len(a), 4):
         want = sites.get(off, _STOCK.get(off, struct.unpack_from('<I', a, off)[0]))
         if struct.unpack_from('<I', b_, off)[0] != want:
@@ -346,14 +364,14 @@ def verify(original, produced, tighten=0, tighten_set=None, overlap=False):
     return None
 
 
-def ips(original, tighten=0, tighten_set=None, overlap=False):
+def ips(original, tighten=0, tighten_set=None, overlap=False, zero_spacing=False):
     """IPS bytes that turn the stock main into the patched one (one record per run of words)."""
     check_build(original)
     text = dict(nso_segments(original))['text']
     detect_full(text)
     out = bytearray(b'PATCH')
     runs = []
-    for addr, _old, new, _why in sorted(patches(tighten, tighten_set, overlap)):
+    for addr, _old, new, _why in sorted(patches(tighten, tighten_set, overlap, zero_spacing)):
         if runs and runs[-1][0] + 4 * len(runs[-1][1]) == addr:
             runs[-1][1].append(new)
         else:
@@ -364,7 +382,42 @@ def ips(original, tighten=0, tighten_set=None, overlap=False):
     return bytes(out + b'EOF')
 
 
-def install(main_path, ips_bytes, title_id, mod_name):
+def _ips_records(data):
+    """[(offset, raw record bytes, length it writes)] of an IPS file; RLE records kept whole."""
+    if data[:5] != b'PATCH':
+        raise ValueError('not an IPS file')
+    pos, out = 5, []
+    while data[pos:pos + 3] != b'EOF':
+        off = int.from_bytes(data[pos:pos + 3], 'big')
+        size = int.from_bytes(data[pos + 3:pos + 5], 'big')
+        if size:
+            end, length = pos + 5 + size, size
+        else:                                                  # RLE: u16 count, u8 value
+            end, length = pos + 8, int.from_bytes(data[pos + 5:pos + 7], 'big')
+        out.append((off, data[pos:end], length))
+        pos = end
+        if pos + 3 > len(data):
+            raise ValueError('IPS ends without EOF')
+    return out
+
+
+def merge_ips(existing, ours):
+    """`ours` plus every record of `existing` that touches none of this tool's sites, so an
+    IPS another tool shares (the mod has one per build id) keeps the other tool's words.
+    A record of theirs overlapping one of ours is refused rather than guessed at."""
+    sites = [(addr + NSO_HEADER, addr + NSO_HEADER + 4) for addr in _STOCK]
+    theirs = [r for r in _ips_records(existing)
+              if not any(r[0] < hi and lo < r[0] + r[2] for lo, hi in sites)]
+    mine = _ips_records(ours)
+    for o, _raw, n in theirs:
+        for o2, _raw2, n2 in mine:
+            if o < o2 + n2 and o2 < o + n:
+                raise ValueError('IPS record at %#x overlaps one of ours at %#x' % (o, o2))
+    body = b''.join(raw for _o, raw, _n in sorted(theirs + mine, key=lambda r: r[0]))
+    return b'PATCH' + body + b'EOF', len(theirs)
+
+
+def install(main_path, ips_bytes, title_id, mod_name, merge=False):
     appdata = os.environ.get('APPDATA')
     if not appdata:
         return '!! no APPDATA - cannot find the Ryujinx mods folder'
@@ -373,7 +426,10 @@ def install(main_path, ips_bytes, title_id, mod_name):
     if main_path:
         with open(os.path.join(dst_dir, 'main'), 'wb') as fh:
             fh.write(open(main_path, 'rb').read())
-    with open(os.path.join(dst_dir, BUILD_ID.upper() + '.ips'), 'wb') as fh:
+    dst = os.path.join(dst_dir, BUILD_ID.upper() + '.ips')
+    if merge and os.path.exists(dst):
+        ips_bytes = merge_ips(open(dst, 'rb').read(), ips_bytes)[0]
+    with open(dst, 'wb') as fh:
         fh.write(ips_bytes)
     return dst_dir
 
@@ -395,6 +451,12 @@ def main():
     ap.add_argument('--overlap', action='store_true',
                     help='draw a glyph wider than its step at its own width instead of squeezing it '
                          'into the step. Without it --tighten only makes letters narrower')
+    ap.add_argument('--zero-spacing', action='store_true',
+                    help='drop the per-object letter spacing (wide-set kana screens such as the '
+                         'letter screen), as CxM-VI does')
+    ap.add_argument('--merge-ips', action='store_true',
+                    help='if the IPS file already exists, keep its records that touch none of this '
+                         "tool's sites (another tool's patches in the same build-id IPS)")
     ap.add_argument('--install', action='store_true',
                     help='also copy into the Ryujinx mods exefs folder (game closed)')
     ap.add_argument('--title-id', default='0100b5800c0e4000')
@@ -403,16 +465,16 @@ def main():
 
     original = open(a.nso, 'rb').read()
     if a.check:
-        st, n, m, o = detect_full(dict(nso_segments(original))['text'])
-        print('%s (tighten %g, tighten-set %s, overlap %s)' % (st, n, m, o))
+        st, n, m, o, z = detect_full(dict(nso_segments(original))['text'])
+        print('%s (tighten %g, tighten-set %s, overlap %s, zero-spacing %s)' % (st, n, m, o, z))
         return 0
     if not a.out and not a.ips:
         ap.error('give an output main, --ips, or --check')
 
     produced = None
     if a.out:
-        produced, start = apply(original, a.tighten, a.tighten_set, a.overlap)
-        bad = verify(original, produced, a.tighten, a.tighten_set, a.overlap)
+        produced, start = apply(original, a.tighten, a.tighten_set, a.overlap, a.zero_spacing)
+        bad = verify(original, produced, a.tighten, a.tighten_set, a.overlap, a.zero_spacing)
         if bad:
             print('!! CHECK FAILED - %s' % bad)
             return 1
@@ -420,8 +482,8 @@ def main():
         with open(a.out, 'wb') as fh:
             fh.write(produced)
         print('%s: %s -> %d words, %s bytes -> %s' % (
-            os.path.basename(a.nso), start, len(patches(a.tighten, a.tighten_set, a.overlap)), format(len(produced), ','), a.out))
-    ips_bytes = ips(original, a.tighten, a.tighten_set, a.overlap)
+            os.path.basename(a.nso), start, len(patches(a.tighten, a.tighten_set, a.overlap, a.zero_spacing)), format(len(produced), ','), a.out))
+    ips_bytes = ips(original, a.tighten, a.tighten_set, a.overlap, a.zero_spacing)
     if a.ips:
         path = a.ips
         if os.path.isdir(path) or path.endswith(('/', '\\')):
@@ -429,11 +491,15 @@ def main():
             path = os.path.join(path, BUILD_ID.upper() + '.ips')
         else:
             os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        out_bytes, kept = ips_bytes, 0
+        if a.merge_ips and os.path.exists(path):
+            out_bytes, kept = merge_ips(open(path, 'rb').read(), ips_bytes)
         with open(path, 'wb') as fh:
-            fh.write(ips_bytes)
-        print('IPS: %d bytes -> %s' % (len(ips_bytes), path))
+            fh.write(out_bytes)
+        print('IPS: %d bytes -> %s%s' % (len(out_bytes), path,
+                                          ' (kept %d records of the existing file)' % kept if a.merge_ips else ''))
     if a.install:
-        print('installed: %s' % install(a.out, ips_bytes, a.title_id, a.mod_name))
+        print('installed: %s' % install(a.out, ips_bytes, a.title_id, a.mod_name, a.merge_ips))
     return 0
 
 

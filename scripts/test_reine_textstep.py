@@ -142,7 +142,7 @@ def main():
         prod, start = ts.apply(stock, n, m)
         assert start == 'stock' and ts.verify(stock, prod, n, m) is None, (n, m)
         text = dict(nso_segments(prod))['text']
-        assert ts.detect_full(text) == ('patched', n, m, False), (n, m)
+        assert ts.detect_full(text) == ('patched', n, m, False, False), (n, m)
         w0, w1 = (struct.unpack_from('<I', text, 0x107140)[0], struct.unpack_from('<I', text, 0x107148)[0])
         if m is None:
             assert (w0, w1) == (0x39400668, 0x34000068)             # stock ldrb / cbz
@@ -170,7 +170,7 @@ def main():
         prod, start = ts.apply(stock, n, m, o)
         assert start == 'stock' and ts.verify(stock, prod, n, m, o) is None, (n, m, o)
         text = dict(nso_segments(prod))['text']
-        assert ts.detect_full(text) == ('patched', n, m, o), (n, m, o)
+        assert ts.detect_full(text) == ('patched', n, m, o, False), (n, m, o)
         assert struct.unpack_from('<I', text, 0x1068F8)[0] == (0x1E380048 if o else 0x1E380008)
         # round trip through other variants and back
         other, st2 = ts.apply(prod, 0, 0, not o)
@@ -184,6 +184,33 @@ def main():
             tt[off:off + size] = tips[pos + 5:pos + 5 + size]
             pos += 5 + size
         assert bytes(tt) == text, (n, m, o)
+    # --zero-spacing: the three per-object letter spacing reads become fmov s1,wzr
+    zs = [x for x in ts.patches(4, 4, True, True) if x not in ts.patches(4, 4, True)]
+    assert [(x[0], x[1], x[2]) for x in zs] == [(0x107450, 0xBD404E61, 0x1E2703E1),
+                                                (0x1074AC, 0xBD404E61, 0x1E2703E1),
+                                                (0x107840, 0xBD415E61, 0x1E2703E1)], zs
+    for n, m, o, z in ((4, 4, True, True), (0, None, False, True), (2.5, 0, True, True)):
+        prod, start = ts.apply(stock, n, m, o, z)
+        assert start == 'stock' and ts.verify(stock, prod, n, m, o, z) is None
+        text = dict(nso_segments(prod))['text']
+        assert ts.detect_full(text) == ('patched', n, m, o, z), (n, m, o, z)
+        back, st2 = ts.apply(prod, n, m, o, False)
+        assert st2 == 'patched' and ts.detect_full(dict(nso_segments(back))['text'])[4] is False
+        assert ts.apply(back, n, m, o, z)[0] == prod
+    # merge_ips: keep another tool's records, replace ours, refuse an overlap
+    rec = lambda off, data: off.to_bytes(3, 'big') + len(data).to_bytes(2, 'big') + data
+    theirs = rec(0x03AE2C, b'\x28\x26\x80\xd2') + rec(0x03B250, b'\xea\x03\x00\xb2')
+    old_ours = ts.ips(stock, 4, 4, True)
+    existing = b'PATCH' + theirs + old_ours[5:-3] + b'EOF'
+    new_ours = ts.ips(stock, 4, 4, True, True)
+    merged, kept = ts.merge_ips(existing, new_ours)
+    assert kept == 2 and merged.startswith(b'PATCH' + theirs) and merged.endswith(new_ours[5:])
+    assert merged == b'PATCH' + theirs + new_ours[5:]
+    assert ts.merge_ips(new_ours, new_ours) == (new_ours, 0)
+    clash = b'PATCH' + rec(0x107450 + 0x100 - 2, b'\x00' * 8) + b'EOF'    # straddles one of our sites
+    assert ts.merge_ips(clash, new_ours)[1] == 0                         # dropped as ours, not kept
+    near = b'PATCH' + rec(0x107454 + 0x100, b'\x00' * 4) + b'EOF'       # next word: theirs, kept
+    assert ts.merge_ips(near, new_ours)[1] == 1
     # the drawer word is a site like any other: altered, the file is refused
     refuses(fake_nso({0x1068F8: 0xDEADBEEF}), 'not stock and not a variant')
     # a stock file with only one flag-set site altered is refused

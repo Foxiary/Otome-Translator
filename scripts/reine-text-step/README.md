@@ -61,8 +61,23 @@ Chỗ còn hở kiểu "def ault", "Quyế t", "t h" là hình dạng glyph (mó
 bên phải thân chữ): font đóng gói advance = hộp mực, mà engine cắt mực ngoài advance, nên chỉ vẽ lại glyph
 mới sửa được, bước đều tay không chạm tới.
 
-Ba chỗ CxM đưa về 0 (`ldr s1,[x19,#0x4c]` ở 0x107450 / 0x1074ac, `[x19,#0x15c]` ở 0x107840) là khoảng cách
-chữ riêng của từng đối tượng; fit trên ảnh Option cho phần thừa ≈ 0 nên chưa động tới.
+**`--zero-spacing`** (mặc định tắt): bỏ khoảng cách chữ riêng của từng đối tượng chữ. Đối tượng có
+`[+0x15c]` (đặt cùng giãn dòng `[+0x160]` qua `0x1094f0`), cộng vào bút sau mỗi chữ (`0x107840`), và bản
+sao `[+0x4c]` trong pass xuống dòng (`0x107450`, `0x1074ac`). Menu Option có giá trị 0 nên không thấy gì, nhưng
+**màn thư** ("Ta cần thu thập đầy đủ thông tin…") đặt giãn rộng cho kana: ở ảnh 2000 px khe giữa các chữ
+Latin là 11–16 px dù bề rộng chữ khác nhau (bước = advance + hằng số), và dòng "…trên cương vị" tràn ra
+ngoài khung giấy. Ba lệnh `ldr s1,…` thành `fmov s1,wzr`, đúng ba chỗ CxM-VI vá
+(CxM `0x17C2D0`, `0x17C32C`, `0x17C720`, xem `scripts/coderealize-text-spacing/text_spacing.py`).
+Chỗ đọc `[+0x15c]` thứ tư (`0x108040`) là khoảng sau ảnh/icon chèn trong chữ, để nguyên. Thoại
+(drawer 2) không đọc trường này.
+
+    python text_step.py <main> <main mới> --tighten 4 --tighten-set 4 --overlap --zero-spacing --ips <thư mục> --merge-ips
+
+**`--merge-ips`**: mod chỉ có một file IPS cho mỗi build id, và phiên ô nhập tên
+(`scripts/rendfleur-name-entry/name_field.py --merge-into`) ghép các word của nó vào chính file này
+(các word đó chỉ có trong IPS, không có trong `main`). Có `--merge-ips` thì bản ghi không chạm site nào
+của tool này được giữ lại, bản ghi của tool được thay; bản ghi đè lên một site của mình mà không phải
+của mình thì bị từ chối.
 
 Test: `python scripts/test_reine_textstep.py`.
 
