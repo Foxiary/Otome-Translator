@@ -1,4 +1,4 @@
-"""Checks for scripts/reine-question-text/{question_text,help_text,target_conf}.py.
+"""Checks for scripts/reine-question-text/{question_text,target_conf}.py.
 Run: python -I scripts/test_reine_question.py"""
 import importlib.util
 import os
@@ -16,7 +16,6 @@ def load(name, *path):
 
 
 qt = load('question_text', 'reine-question-text', 'question_text.py')
-ht = load('help_text', 'reine-question-text', 'help_text.py')
 
 # --- the nine questions -------------------------------------------------------------------
 assert len(qt.QUESTIONS) == 9
@@ -59,17 +58,7 @@ for n in (8, 9):
 for jp, enc in qt.ENCODED.items():
     assert qt.DONE[enc] == jp
 
-# --- the Help window punctuation --------------------------------------------------------------
-comma = '、'.encode('utf-8')
-dot = '・'.encode('utf-8')
-a = b'Cham vao de chon' + comma + b'#nChon'
-assert ht.fix_string(a) == b'Cham vao de chon,#nChon'
-b = b'nhan vat' + dot + b'Quyet dinh'
-assert ht.fix_string(b) == b'nhan vat, quyet dinh'
-for s in (a, b):
-    assert len(ht.fix_string(s)) < len(s)
-assert ht.fix_string(ht.fix_string(b)) == ht.fix_string(b)            # idempotent
-assert ht.fix_string(b'plain') == b'plain'
+# the Help window (help_text.py, help_art.py) is checked in test_reine_help.py
 
 # --- the "whose story?" yes/no box: name goes after the question ------------------------------
 tc = load('target_conf', 'reine-question-text', 'target_conf.py')

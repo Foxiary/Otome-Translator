@@ -5,7 +5,7 @@ Hai chỗ trên các màn chọn ("Bạn muốn nghe chuyện từ ai?") vẫn h
 | chỗ | nằm ở đâu | trước | sau |
 |---|---|---|---|
 | câu hỏi trên thanh đen | `STORY.cpk`, tham số duy nhất của lệnh gọi hàm `0x15474` (`0x154c4` trong `119.DAT`): 54 lệnh gọi, 9 câu | `誰の話を聞きに行きますか` | `Bạn muốn nghe chuyện từ ai?` |
-| dấu câu trong cửa sổ Help | `SYSTEM.cpk`, `DATABASE/strKeyHelp.gstr` (3 record, 2 chuỗi) | `…để chọn、` / `nhân vật・Quyết định` | `…để chọn,` / `nhân vật, quyết định` |
+| cửa sổ Help | `SYSTEM.cpk`: `DATABASE/strKeyHelp.gstr` (3 record, 2 chuỗi) và `GLOBAL/COMMON.tid` (tiêu đề, nút B) | `✉Chạm vào biểu tượng` / `Lựa chọn nhân vật・Quyết định`, `Help`, `Close Help Window` | dịch lại toàn bộ, xem [Cửa sổ Help](#cửa-sổ-help-dịch-lại-phong-thư-đứng-sau-biểu-tượng) |
 
 Câu hỏi **không** nằm trong texture: `COLLECT_BG02.tid` (nền của màn có 5 chân dung) chỉ có chữ
 "Trợ giúp"; câu hỏi do script vẽ lên thanh đen. `COLLECT_BG01.tid` có sẵn câu hỏi tiếng Việt vẽ
@@ -14,8 +14,6 @@ chết nhưng màn này không dùng nó. Bản fan TL tiếng Anh trỏ lại l
 
     python question_text.py <STORY.cpk> --check
     python question_text.py <STORY.cpk> --in-place --backup-dir C:/Otome/reine-vn-font/backup
-    python help_text.py     <SYSTEM.cpk> --check
-    python help_text.py     <SYSTEM.cpk> --in-place --backup-dir C:/Otome/reine-vn-font/backup
 
 * `question_text.py` ghi đè đúng khối chữ tiếng Nhật tại chỗ, đệm NUL đến độ dài cũ của khối, nên
   không con trỏ STCM2L và không offset CPK nào dời. Chữ có dấu dùng code point "giả" của mod
@@ -23,10 +21,7 @@ chết nhưng màn này không dùng nó. Bản fan TL tiếng Anh trỏ lại l
   không bị cắt ngầm. Khối tiếng Nhật chứa 28–44 byte, các câu Việt dùng 21–37 byte.
 * Độ rộng (đơn vị font, bảng `advfont.ffu` đang cài): câu dài nhất 1373, trong khi câu Nhật dài nhất
   là 1330 / 1386, nên không cần thẻ `#Scale` (câu Nhật cũng không có). Thanh đen rộng ~1500.
-* `help_text.py` cắt chuỗi tại chỗ: phần sau chỗ sửa dịch sang trái, đuôi chuỗi thành NUL, nên pool và
-  mọi offset giữ nguyên. Trước khi sửa nó kiểm `gbnl.GBNL.build()` tái tạo file bit-for-bit.
-* Cả hai dùng được khi Ryujinx đang giữ file (kích thước không đổi). Chạy lại thì không đổi gì.
-  Màn Help đọc `strKeyHelp.gstr` lúc nạp database: cần vào lại game để thấy chữ mới.
+* Dùng được khi Ryujinx đang giữ file (kích thước không đổi). Chạy lại thì không đổi gì.
 
 ## Bảng dịch
 
@@ -47,8 +42,44 @@ Câu cuối theo bản Anh (màn chọn giữa hai người trong `714.DAT`); c�
 khớp tiếng Nhật nên cần `--in-place` từ bản STORY.cpk còn câu Nhật (`STORY.before-question-text.cpk`).
 
 Trạng thái 2026-12-16: 54 lệnh gọi đã ghi vào `STORY.cpk` đang cài (bản cũ:
-`C:\Otome\reine-vn-font\backup\STORY.before-question-text.cpk`), 2 chuỗi Help đã sửa
-(`SYSTEM.before-help-text.cpk`). Chưa xem trong game.
+`C:\Otome\reine-vn-font\backup\STORY.before-question-text.cpk`). Chưa xem trong game.
+
+## Cửa sổ Help: dịch lại, phong thư đứng sau "biểu tượng"
+
+Cửa sổ Help của các màn chọn (nút ▼) có chữ ở hai nơi:
+
+| chỗ | nằm ở đâu | mod / bản Anh | bây giờ |
+|---|---|---|---|
+| tiêu đề | `GLOBAL/COMMON.tid`, vẽ chết (bản JP `【ヘルプ】`) | `Help` | `Trợ giúp` |
+| nội dung màn chọn nhân vật | `strKeyHelp.gstr`, `HELP_TARGET_SELECT` | `✉Chạm vào biểu tượng` / `Lựa chọn nhân vật, quyết định` | `Chạm vào biểu tượng ✉` / `để chọn và xác nhận nhân vật` |
+| nội dung màn chọn chuyện | `HELP_COLLECT_SELECT` = `HELP_STANDBY_SELECT` (chung 1 chuỗi) | `Chạm vào biểu tượng để chọn,` / `Chọn và kéo lên để quyết định` | `Chạm vào biểu tượng để chọn,` / `rồi vuốt lên để xác nhận` |
+| hàng phím | cuối mỗi chuỗi trên | `✥Chọn Ⓐ Quyết định` | `✥Chọn Ⓐ Xác nhận` |
+| nút đóng | `GLOBAL/COMMON.tid`, vẽ chết (bản JP `ヘルプウィンドウを閉じる`) | `Close Help Window` | `Đóng cửa sổ trợ giúp` |
+
+`#Icon[12]` là phong thư. Mod để nó đầu dòng theo trật tự tiếng Nhật (`✉をタッチして`), nên câu đọc thành
+"✉ Chạm vào biểu tượng". Tiếng Việt đặt hình sau danh từ chỉ nó, như bản Anh `Tap the ✉ icon`;
+`#Icon[n]` vẽ được ở bất cứ đâu trong dòng (hàng phím vốn đã có icon giữa dòng). Nút A đổi
+"Quyết định" (dịch từng chữ 決定) thành "Xác nhận"; nhãn `HELP_OK` ở thanh phím các màn khác vẫn là
+"Quyết định".
+
+    python help_text.py <SYSTEM.cpk> --check
+    python help_text.py <SYSTEM.cpk> --in-place --backup-dir C:/Otome/reine-vn-font/backup
+    python help_art.py  <SYSTEM.cpk> --check --png preview.png
+    python help_art.py  <SYSTEM.cpk> --in-place --backup-dir C:/Otome/reine-vn-font/backup
+
+* `help_text.py` ghi đè chuỗi tại chỗ, đệm NUL tới chuỗi kế tiếp mà một ô trỏ vào (ô 114 và 122 byte,
+  câu mới 109 và 107 byte, chữ có dấu theo code point giả như `question_text.py`), nên pool, offset
+  và CPK giữ nguyên. Trước khi ghi nó kiểm `gbnl.GBNL.build()` tái tạo file bit-for-bit, và từ chối
+  nếu chuỗi dùng chung với record khác. Độ rộng (đơn vị font, `advfont.ffu` đang cài): dòng dài nhất
+  1274, dòng cũ dài nhất 1284 (vừa khung); dòng có phong thư 918 + hình.
+* `help_art.py` vẽ lại hai hình chữ nhật của `COMMON.tid` (896×1024 DXT5, lưu không nén) bằng
+  Newsreader 24pt SemiBold, cùng font với chữ trong cửa sổ: tiêu đề giữa thanh đen, chữ hoa cao 33 px
+  như `H` của bản Anh; nút B từ x=106, chữ hoa 30 px như `C`. Chữ Nhật gốc của nút B dài tới x=615,
+  câu Việt hết ở x≈490, dấu chồng (ổ) lên tới y=762, vẫn trong hàng của nút B (750–816). Chỉ các khối
+  4×4 trong hai hình được mã hoá lại (Pillow ≥ 11.2 ghi được DXT5, sai số alpha trung bình 1,3/255);
+  thanh đen dựng lại từ hàng 653 nên chạy lại cho đúng kết quả cũ. Cần thư mục font Newsreader
+  (`--font-dir`, mặc định `D:/VE/Font/Newsreader/static`).
+* `COMMON.tid` và `strKeyHelp.gstr` được nạp lúc game khởi động: cần khởi động lại game để thấy.
 
 ## Hộp Có/Không sau khi chọn người: tên phải đứng sau (`target_conf.py`)
 
