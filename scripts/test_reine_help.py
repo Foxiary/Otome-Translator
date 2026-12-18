@@ -1,4 +1,5 @@
-"""Checks for scripts/reine-question-text/{help_text,help_art}.py (the picking screens' Help window).
+"""Checks for scripts/reine-question-text/{help_text,help_art,confirm_text}.py (the Help window,
+and "Quyết định" -> "Xác nhận" on the confirm labels).
 Run: python -I scripts/test_reine_help.py"""
 import importlib.util
 import os
@@ -17,6 +18,7 @@ def load(name, *path):
 
 ht = load('help_text', 'reine-question-text', 'help_text.py')
 ha = load('help_art', 'reine-question-text', 'help_art.py')
+ct = load('confirm_text', 'reine-question-text', 'confirm_text.py')
 import gbnl  # noqa: E402  (on sys.path through help_text)
 
 # --- the texts --------------------------------------------------------------------------------
@@ -164,5 +166,43 @@ if os.path.isdir(ha.FONT_DIR):
     assert rows.max() - rows.min() + 1 == ha.TITLE_CAP
 else:
     print('skip: no fonts at', ha.FONT_DIR)
+
+# --- "Quyết định" -> "Xác nhận" (confirm_text.py) -------------------------------------------
+for _f, _k, old, new in ct.CHANGES:
+    assert 'Quyết định' in old and new == old.replace('Quyết định', 'Xác nhận').replace(' chọn?', ' lựa chọn?')
+    ct.encode(new)                                                        # every letter has a slot
+
+# fits: overwritten in place, the file keeps its size, the neighbour is untouched
+raw = gstl([('HELP_OK', enc('Quyết định')), ('HELP_ADVANCE', enc('Tiếp tục'))])
+new, done = ct.new_database('k', raw, [('HELP_OK', 'Quyết định', 'Xác nhận')])
+assert len(new) == len(raw) and done == [(['HELP_OK'], 'Quyết định', 'Xác nhận')]
+g = gbnl.GBNL(new)
+assert ct.show(g.record(0)[1]) == 'Xác nhận' and ct.show(g.record(1)[1]) == 'Tiếp tục'
+assert ct.new_database('k', new, [('HELP_OK', 'Quyết định', 'Xác nhận')]) == (new, [])   # re-run
+
+# one byte too long for its slot: the pool is rebuilt, the shared string changes for both keys
+CONF = [('A_CONF', 'Quyết định chọn?', 'Xác nhận lựa chọn?'), ('B_CONF', 'Quyết định chọn?', 'Xác nhận lựa chọn?')]
+raw = gstl([('IDS_FIRST', enc('Có')), ('A_CONF', enc('Quyết định chọn?')),
+            ('B_CONF', enc('Quyết định chọn?')), ('IDS_LAST', enc('Không'))])
+assert len(ct.encode('Xác nhận lựa chọn?')) == len(ct.encode('Quyết định chọn?')) + 1
+new, done = ct.new_database('g', raw, CONF)
+assert len(new) == len(raw) + 1 and done == [(['A_CONF', 'B_CONF'], 'Quyết định chọn?', 'Xác nhận lựa chọn?')]
+g = gbnl.GBNL(new)
+got = {g.record(i)[0]: ct.show(g.record(i)[1]) for i in range(g.n)}
+assert got == {'IDS_FIRST': 'Có', 'A_CONF': 'Xác nhận lựa chọn?', 'B_CONF': 'Xác nhận lựa chọn?',
+               'IDS_LAST': 'Không'}
+assert ct.new_database('g', new, CONF) == (new, [])
+
+# refused: unexpected text, a string shared with a record not in the list, a missing record
+for records, why in (([('A_CONF', enc('Chọn?')), ('B_CONF', enc('Chọn?'))], 'expected'),
+                     ([('A_CONF', enc('Quyết định chọn?')), ('B_CONF', enc('Quyết định chọn?')),
+                       ('C_OTHER', enc('Quyết định chọn?'))], 'shared'),
+                     ([('A_CONF', enc('Quyết định chọn?'))], 'no record')):
+    try:
+        ct.new_database('g', gstl(records), CONF)
+    except ValueError as e:
+        assert why in str(e), (why, e)
+    else:
+        raise AssertionError('accepted: ' + why)
 
 print('ok')

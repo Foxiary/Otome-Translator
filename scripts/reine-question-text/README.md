@@ -59,8 +59,8 @@ Cửa sổ Help của các màn chọn (nút ▼) có chữ ở hai nơi:
 `#Icon[12]` là phong thư. Mod để nó đầu dòng theo trật tự tiếng Nhật (`✉をタッチして`), nên câu đọc thành
 "✉ Chạm vào biểu tượng". Tiếng Việt đặt hình sau danh từ chỉ nó, như bản Anh `Tap the ✉ icon`;
 `#Icon[n]` vẽ được ở bất cứ đâu trong dòng (hàng phím vốn đã có icon giữa dòng). Nút A đổi
-"Quyết định" (dịch từng chữ 決定) thành "Xác nhận"; nhãn `HELP_OK` ở thanh phím các màn khác vẫn là
-"Quyết định".
+"Quyết định" (dịch từng chữ 決定) thành "Xác nhận"; các màn khác đổi theo bằng `confirm_text.py`
+(mục dưới).
 
     python help_text.py <SYSTEM.cpk> --check
     python help_text.py <SYSTEM.cpk> --in-place --backup-dir C:/Otome/reine-vn-font/backup
@@ -80,6 +80,40 @@ Cửa sổ Help của các màn chọn (nút ▼) có chữ ở hai nơi:
   thanh đen dựng lại từ hàng 653 nên chạy lại cho đúng kết quả cũ. Cần thư mục font Newsreader
   (`--font-dir`, mặc định `D:/VE/Font/Newsreader/static`).
 * `COMMON.tid` và `strKeyHelp.gstr` được nạp lúc game khởi động: cần khởi động lại game để thấy.
+
+## "Quyết định" → "Xác nhận" ở các màn khác (`confirm_text.py`)
+
+Mod dịch 決定 từng chữ thành "Quyết định". Dùng làm nhãn nút hay câu hỏi xác nhận thì tiếng Việt nói
+"Xác nhận" (bản Anh: `Confirm` / `Are you sure?`). Đã tìm trong mọi database của `SYSTEM.cpk` (cả code
+point giả lẫn Unicode thật):
+
+| database | record | trước | sau |
+|---|---|---|---|
+| `strKeyHelp.gstr` | `HELP_OK` (nhãn nút A trên thanh phím) | Quyết định | Xác nhận |
+| `strSystem.gstr` | `IDS_ENTER` | Quyết định | Xác nhận |
+| `strNameEntry.gstr` | `IDS_NAME_CHECK` | Quyết định dùng tên này? | Xác nhận dùng tên này? |
+| `strOption.gstr` | `IDS_OPTION_RET_HELP` | Quyết định thay đổi cài đặt rồi trở về | Xác nhận thay đổi cài đặt rồi trở về |
+| `strGame.gstr` | `IDS_GAME_ADV_SELECT_COLLECT_CONF` = `_STANDBY_CONF` (chung 1 chuỗi) | Quyết định chọn? | Xác nhận lựa chọn? |
+
+Giữ nguyên: "quyết định" (danh từ, một quyết định) trong `dbAdvRavirCondition.gbin` và 262 chỗ trong lời thoại
+của `STORY.cpk`; `exefs/main` không có chữ này. Chữ vẽ chết trong texture thì không tìm được bằng cách
+này: nếu còn thấy "Quyết định" trên một hình nào trong game thì đó là texture.
+
+    python confirm_text.py <SYSTEM.cpk> --check
+    python confirm_text.py <SYSTEM.cpk> --in-place --backup-dir C:/Otome/reine-vn-font/backup
+
+* Chuỗi vừa ô thì ghi đè tại chỗ, đệm NUL. "Xác nhận lựa chọn?" dài hơn ô của "Quyết định chọn?" 1 byte,
+  nên `strGame.gstr` được dựng lại bằng `gbnl.build()` và ghi vào phần đệm 0 sau entry (như
+  `target_conf.py`), sửa 2 ô `FileSize`/`ExtractSize` của TOC. `SYSTEM.cpk` giữ kích thước và mọi offset
+  khác. Trước khi ghi, cả file đã vá được so byte-by-byte với `CPK.repack()` cùng các entry; chỉ các
+  trang 4 KiB khác nhau được ghi, mỗi trang được kiểm lại so với lúc đọc.
+* Độ rộng (đơn vị font): "Xác nhận" 392 (cũ 479), "Xác nhận lựa chọn?" 816 (cũ 749, vẫn ngắn hơn
+  nhiều "Bắt đầu câu chuyện của …?" trong cùng loại hộp Có/Không), hai câu còn lại ngắn đi 87.
+* Chạy lại sau mọi công cụ dựng lại các database này từ bản cũ (ví dụ `option_text.py` với
+  `strOption.gstr`). Database được nạp lúc game khởi động.
+
+Trạng thái 2026-12-18: đã ghi vào `SYSTEM.cpk` đang cài (bản cũ:
+`C:\Otome\reine-vn-font\backup\SYSTEM.before-confirm-text.cpk`). Chưa xem trong game.
 
 ## Hộp Có/Không sau khi chọn người: tên phải đứng sau (`target_conf.py`)
 
