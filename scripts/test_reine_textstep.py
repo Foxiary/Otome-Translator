@@ -17,7 +17,10 @@ from exefs import nso_segments                              # noqa: E402
 TEXT_SIZE = 0x110000
 
 
-def fake_nso(text_words=None, build_id=ts.BUILD_ID):
+RODATA_MEM = 0x24E000                   # so the letter-screen cfg word 0x24E990 is inside
+
+
+def fake_nso(text_words=None, build_id=ts.BUILD_ID, invite=ts.INVITE_SPACING_STOCK):
     """An uncompressed NSO whose .text holds the stock word at every patch site."""
     text = bytearray(TEXT_SIZE)
     for addr, old, _new, _why in ts.PATCHES:
@@ -26,13 +29,15 @@ def fake_nso(text_words=None, build_id=ts.BUILD_ID):
         struct.pack_into('<I', text, addr, word)
     for addr, word in (text_words or {}).items():
         struct.pack_into('<I', text, addr, word)
-    rodata, data = b'ro' * 0x100, b'da' * 0x80
+    rodata = bytearray(b'ro' * 0x800)
+    struct.pack_into('<i', rodata, ts.INVITE_SPACING_ADDR - RODATA_MEM, invite)
+    rodata, data = bytes(rodata), b'da' * 0x80
     head = bytearray(0x100)
     head[:4] = b'NSO0'
     struct.pack_into('<I', head, 0x0C, 0x38)                 # uncompressed, three hashes
     head[0x40:0x54] = bytes.fromhex(build_id)
     off = 0x100
-    for i, (seg, mem) in enumerate(((bytes(text), 0), (rodata, 0x112000), (data, 0x114000))):
+    for i, (seg, mem) in enumerate(((bytes(text), 0), (rodata, RODATA_MEM), (data, 0x250000))):
         struct.pack_into('<3I', head, 0x10 + 0x10 * i, off, mem, len(seg))
         struct.pack_into('<I', head, 0x60 + 4 * i, len(seg))
         head[0xA0 + 0x20 * i:0xC0 + 0x20 * i] = hashlib.sha256(seg).digest()
@@ -142,7 +147,7 @@ def main():
         prod, start = ts.apply(stock, n, m)
         assert start == 'stock' and ts.verify(stock, prod, n, m) is None, (n, m)
         text = dict(nso_segments(prod))['text']
-        assert ts.detect_full(text) == ('patched', n, m, False, False), (n, m)
+        assert ts.detect_full(text) == ('patched', n, m, False, False, False), (n, m)
         w0, w1 = (struct.unpack_from('<I', text, 0x107140)[0], struct.unpack_from('<I', text, 0x107148)[0])
         if m is None:
             assert (w0, w1) == (0x39400668, 0x34000068)             # stock ldrb / cbz
@@ -170,7 +175,7 @@ def main():
         prod, start = ts.apply(stock, n, m, o)
         assert start == 'stock' and ts.verify(stock, prod, n, m, o) is None, (n, m, o)
         text = dict(nso_segments(prod))['text']
-        assert ts.detect_full(text) == ('patched', n, m, o, False), (n, m, o)
+        assert ts.detect_full(text) == ('patched', n, m, o, False, False), (n, m, o)
         assert struct.unpack_from('<I', text, 0x1068F8)[0] == (0x1E380048 if o else 0x1E380008)
         # round trip through other variants and back
         other, st2 = ts.apply(prod, 0, 0, not o)
@@ -193,7 +198,7 @@ def main():
         prod, start = ts.apply(stock, n, m, o, z)
         assert start == 'stock' and ts.verify(stock, prod, n, m, o, z) is None
         text = dict(nso_segments(prod))['text']
-        assert ts.detect_full(text) == ('patched', n, m, o, z), (n, m, o, z)
+        assert ts.detect_full(text) == ('patched', n, m, o, z, False), (n, m, o, z)
         back, st2 = ts.apply(prod, n, m, o, False)
         assert st2 == 'patched' and ts.detect_full(dict(nso_segments(back))['text'])[4] is False
         assert ts.apply(back, n, m, o, z)[0] == prod
@@ -211,6 +216,60 @@ def main():
     assert ts.merge_ips(clash, new_ours)[1] == 0                         # dropped as ours, not kept
     near = b'PATCH' + rec(0x107454 + 0x100, b'\x00' * 4) + b'EOF'       # next word: theirs, kept
     assert ts.merge_ips(near, new_ours)[1] == 1
+    # --invite-spacing: one .rodata word (the letter screen's h spacing), rehashed
+    at = ts.INVITE_SPACING_ADDR - RODATA_MEM
+    for v in (0, 4):
+        prod, _st = ts.apply(stock, 4, 4, True, True, v)
+        assert ts.verify(stock, prod, 4, 4, True, True, v) is None
+        assert ts.verify(stock, prod, 4, 4, True, True) is not None        # not the stock word
+        b_, a_ = dict(nso_segments(stock))['rodata'], dict(nso_segments(prod))['rodata']
+        assert a_[:at] == b_[:at] and a_[at + 4:] == b_[at + 4:]
+        assert struct.unpack_from('<i', a_, at)[0] == v and ts.invite_spacing(prod) == v
+        back, _st = ts.apply(prod, 4, 4, True, True)                     # flag left out: stock again
+        assert ts.invite_spacing(back) == 16 and back == ts.apply(stock, 4, 4, True, True)[0]
+        rec = ts._ips_records(ts.ips(stock, 4, 4, True, True, v))[-1]
+        assert rec[0] == ts.INVITE_SPACING_ADDR + 0x100 and rec[1][5:] == struct.pack('<i', v)
+    assert all(o != ts.INVITE_SPACING_ADDR + 0x100 for o, _r, _n in ts._ips_records(ts.ips(stock, 4, 4, True, True)))
+    with_inv = ts.ips(stock, 4, 4, True, True, 0)
+    assert ts.merge_ips(with_inv, ts.ips(stock, 4, 4, True, True)) == (ts.ips(stock, 4, 4, True, True), 0)
+    for bad in (17, -1, 2.5):
+        try:
+            ts.apply(stock, invite=bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invite %r accepted' % bad)
+    try:
+        ts.apply(fake_nso(invite=99))
+    except ValueError as err:
+        assert 'letter-screen spacing' in str(err), err
+    else:
+        raise AssertionError('a foreign letter-screen word was accepted')
+    # --invite-buffer: the letter object grows by 0x400 and the text buffer moves there
+    ib = [x for x in ts.patches(4, 4, True, True, True) if x not in ts.patches(4, 4, True, True)]
+    assert [(x[0], x[1], x[2]) for x in ib] == [(0x04AD90, 0x52802D01, 0x5280AD01),   # mov w1,#0x568
+                                                (0x04B108, 0x91008274, 0x9105A274),   # add x20,x19,#0x168
+                                                (0x04B118, 0x321803E1, 0x52808001),   # mov w1,#0x400
+                                                (0x04B124, 0x321803E1, 0x52808001)], ib
+    for n, m, o, z, v in ((4, 4, True, True, 0), (0, None, False, False, None)):
+        prod, start = ts.apply(stock, n, m, o, z, v, True)
+        assert start == 'stock' and ts.verify(stock, prod, n, m, o, z, v, True) is None
+        assert ts.verify(stock, prod, n, m, o, z, v) is not None              # the 4 words differ
+        text = dict(nso_segments(prod))['text']
+        assert ts.detect_full(text) == ('patched', n, m, o, z, True), (n, m, o, z)
+        back, st2 = ts.apply(prod, n, m, o, z, v)                              # flag left out: stock again
+        assert st2 == 'patched' and back == ts.apply(stock, n, m, o, z, v)[0]
+        assert all(struct.unpack_from('<I', dict(nso_segments(back))['text'], a)[0] == w
+                   for a, w in ts._INVITE_BUF_STOCK.items())
+        assert ts.apply(back, n, m, o, z, v, True)[0] == prod
+        tips = ts.ips(stock, n, m, o, z, v, True)
+        tt = bytearray(before['text'])
+        for off, raw, size in ts._ips_records(tips):
+            if off - 0x100 < len(tt):
+                tt[off - 0x100:off - 0x100 + size] = raw[5:]
+        assert bytes(tt) == text, (n, m, o, z)
+    assert not any(o - 0x100 in ts._INVITE_BUF_STOCK for o, _r, _n in ts._ips_records(ts.ips(stock, 4, 4, True, True)))
+    refuses(fake_nso({0x04B108: 0x91010274}), 'not stock and not a variant')    # a hand-moved buffer
     # the drawer word is a site like any other: altered, the file is refused
     refuses(fake_nso({0x1068F8: 0xDEADBEEF}), 'not stock and not a variant')
     # a stock file with only one flag-set site altered is refused

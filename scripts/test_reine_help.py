@@ -113,10 +113,13 @@ from PIL import Image  # noqa: E402
 for x0, y0, x1, y1 in (ha.TITLE_BOX, ha.PROMPT_BOX):
     assert x0 % 4 == y0 % 4 == x1 % 4 == y1 % 4 == 0
     assert 0 <= x0 < x1 <= ha.W and 0 <= y0 < y1 <= ha.H
-# the boxes do not overlap, the clean bar row lies outside the title box, the B icon left of the prompt
+# the boxes do not overlap, the clean bar row lies outside the title box; the prompt box holds the
+# English icon's blocks (x 28..95) and the whole span the JP art shows
 assert ha.TITLE_BOX[3] <= ha.PROMPT_BOX[1]
 assert not ha.TITLE_BOX[1] <= ha.TITLE_CLEAN_ROW < ha.TITLE_BOX[3]
-assert ha.PROMPT_BOX[0] >= 96
+assert ha.PROMPT_BOX[0] <= 28 and ha.SAFE_X[1] < ha.PROMPT_BOX[2]
+assert ha.PROMPT_BOX[1] <= ha.ICON_ROWS[0] < ha.ICON_ROWS[1] <= ha.PROMPT_BOX[3]
+assert abs(ha.PROMPT_SCALE - 0.5455) < 0.0005
 
 # DXT5 through Pillow: white text-like alpha survives within a few levels
 ramp = np.zeros((8, 16, 4), np.uint8)
@@ -143,23 +146,54 @@ assert inside.all()
 n_blocks = sum((x1 - x0) * (y1 - y0) // 16 for x0, y0, x1, y1 in (ha.TITLE_BOX, ha.PROMPT_BOX))
 assert len(changed) == n_blocks
 
-# drawing on a stand-in of COMMON.tid: text lands inside the boxes, nothing else moves
+# the icon's blocks are copied byte for byte, from the payload as it was
+marked = bytearray(ha.W * ha.H)
+per_row = ha.W // 4
+for by in range(ha.ICON_ROWS[0] // 4, ha.ICON_ROWS[1] // 4):
+    for bx in range(28 // 4, (28 + ha.ICON_W) // 4):
+        at = (by * per_row + bx) * 16
+        marked[at:at + 16] = bytes([by % 251, bx]) * 8
+out = ha.patch_payload(bytes(marked), np.zeros((ha.H, ha.W, 4), np.uint8), (28, 44))
+for by in range(ha.ICON_ROWS[0] // 4, ha.ICON_ROWS[1] // 4):
+    for bx in range(28 // 4, (28 + ha.ICON_W) // 4):
+        s_at = (by * per_row + bx) * 16
+        d_at = (by * per_row + bx + 4) * 16
+        assert out[d_at:d_at + 16] == marked[s_at:s_at + 16]
+
+
+# the B row with a stand-in font: square letters, advance 36
+def fake_glyphs(ch):
+    cell = np.zeros((ha.CELL, 40, 4), np.uint8)
+    cell[30:90, 4:30] = (255, 255, 255, 255)
+    return cell, 36
+
+
+one = ha.render_line(fake_glyphs, 'a', 1.0)
+two = ha.render_line(fake_glyphs, 'aa', 1.0)
+ink = np.where(two[..., 3].max(0) > 127)[0]
+assert ink.min() == 4 and ink.max() == round(36 + ha.STEP_EXTRA) + 29             # step = adv + 0.5
+assert one.shape[0] == two.shape[0]
+
 if os.path.isdir(ha.FONT_DIR):
     art = np.zeros((ha.H, ha.W, 4), np.uint8)
     art[650:728, 70:562, 3] = 255                                         # the black title bar
     art[750:817, 29:96] = (0, 0, 0, 255)                                  # the B icon
     before = art.copy()
-    done = ha.target(Image.fromarray(art, 'RGBA'), ha.FONT_DIR)
+    done, (src, dst) = ha.target(Image.fromarray(art, 'RGBA'), ha.FONT_DIR, fake_glyphs)
+    assert src == 28 and dst % 4 == 0 and dst != src
     x0, y0, x1, y1 = ha.TITLE_BOX
     assert done[y0:y1, x0:x1, 0].max() == 255                             # white title text
-    x0, y0, x1, y1 = ha.PROMPT_BOX
-    assert done[y0:y1, x0:x1, 3].max() == 255                             # opaque prompt text
+    assert ha.find_icon(done.astype(float)) == dst                       # the icon moved whole
+    assert (done[750:817, dst + 1:dst + 68] == before[750:817, 29:96]).all()
+    row = np.where((done[748:820, :, 3] > 0).any(0))[0]
+    assert ha.SAFE_X[0] <= row.min() and row.max() <= ha.SAFE_X[1]
+    assert abs((row.min() + row.max()) / 2 - ha.WINDOW_CENTRE_X) <= 2.5   # centred in the window
     keep = np.ones((ha.H, ha.W), bool)
     for x0, y0, x1, y1 in (ha.TITLE_BOX, ha.PROMPT_BOX):
         keep[y0:y1, x0:x1] = False
     assert (done[keep] == before[keep]).all()
-    again = ha.target(Image.fromarray(done, 'RGBA'), ha.FONT_DIR)
-    assert (again == done).all()                                          # redrawn, not drawn over
+    again, (src2, dst2) = ha.target(Image.fromarray(done, 'RGBA'), ha.FONT_DIR, fake_glyphs)
+    assert (again == done).all() and src2 == dst2 == dst                  # redrawn, not drawn over
     f = ha.font_for_cap(os.path.join(ha.FONT_DIR, ha.TITLE_FONT), ha.TITLE_CAP)
     c = ha.coverage(f, 'H', 100, 200, 'ls')
     rows = np.where((c > 0.5).any(1))[0]

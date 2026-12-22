@@ -9,18 +9,35 @@ spec = importlib.util.spec_from_file_location(
 bs = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bs)
 
-# the size ladder
-want = {1: 1.0, 2: 1.0, 6: 1.0, 7: 0.9, 8: 0.8, 9: 0.7, 10: 0.6, 11: 0.5, 12: 0.5, 18: 0.5, 40: 0.5}
-for n, s in want.items():
-    assert bs.tier(n) == s, (n, bs.tier(n), s)
-assert bs.tier(0) == 1.0
-# never bigger than the engine's own size, never below the floor, never grows with length
-last = 1.0
-for n in range(1, 60):
-    t = bs.tier(n)
-    assert bs.FLOOR <= t <= 1.0 and t <= last
-    last = t
-assert bs.tier(10, rows=8.0) == 0.8 and bs.tier(30, floor=0.3) == 0.3
+# the egg: rows 274-416 are wide, the curls from 418 leave ~55 px each side, nothing past 508
+assert bs.free_at(400) == 112 and bs.free_at(430) == 56 and bs.free_at(273) == 0
+assert bs.free_at(509) == 0 and bs.free_at(275) == min(bs.FREE[0], bs.FREE[1])
+assert bs.has_descent('Nghi') and bs.has_descent('Hạ') and not bs.has_descent('Điều tra')
+
+# one line on the centre row: the widest that fits at 1.0 is ~400 units (the "Cảm kích" photo:
+# 398 units were 165 px at 0.8 and sat inside the egg)
+assert bs.fits([(344, False)], 1.0) and bs.fits([(398, False)], 0.9)
+assert not bs.fits([(500, False)], 1.0) and bs.best_scale([(500, False)]) == 0.7
+assert bs.best_scale([(5000, False)]) is None
+# two lines: the second one goes down between the curls, so it must be narrow
+assert bs.fits([(199, False), (121, False)], 1.0)          # Điều / tra, seen in game
+assert not bs.fits([(199, False), (300, False)], 1.0)
+# never above the badge, never below the egg: too many lines do not fit at any size
+assert bs.best_scale([(50, False)] * 12) is None
+
+# layout(): fake font, every letter 40 units, a space 24
+measure = lambda t: sum(24 if ch == ' ' else 40 for ch in t)
+assert bs.layout('Gat dau', measure) == (1.0, 'Gat dau')            # fits on one line at 1.0
+s1, t1 = bs.layout('Khong can suc manh', measure)
+assert t1.count('\n') >= 1 and s1 >= 0.7, (s1, t1)                  # split, and bigger than 0.4
+assert len(t1) == len('Khong can suc manh') and t1.replace('\n', ' ') == 'Khong can suc manh'
+assert bs.layout(t1, measure) == (s1, t1)                           # idempotent on its own output
+assert bs.layout('Tat ca ', measure)[1] == 'Tat ca '                 # no break at a trailing space
+# a split that only wins 0.1 is not taken
+for text in ('Cam kich', 'Dieu tra', 'Khong co'):
+    s_one = bs.best_scale([(measure(text), False)])
+    s, t = bs.layout(text, measure)
+    assert ('\n' not in t) or s - (s_one or 0) > 0.1 + 1e-9, (text, s, t, s_one)
 
 # a tag is eleven bytes, so the digits can be swapped in place and the tag can come back into
 # the room `set_scale.py --strip` left

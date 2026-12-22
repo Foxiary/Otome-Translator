@@ -5,6 +5,7 @@ trim the Option screen labels the 2023 patch padded with extra words.
 
     python option_text.py <SYSTEM.cpk of the mod> <new SYSTEM.cpk>
     python option_text.py <SYSTEM.cpk of the mod> <new SYSTEM.cpk> --install [--backup-dir DIR]
+    python option_text.py <SYSTEM.cpk of the mod> <new SYSTEM.cpk> --in-place [--backup-dir DIR]
 
 Only DATABASE/strOption.gstr is touched, nothing else in the cpk:
 
@@ -13,8 +14,8 @@ Only DATABASE/strOption.gstr is touched, nothing else in the cpk:
     IDS_OPTION_KEY_CONFIG_SKIP_TYPE
                                "Hoán đổi chế độ đã đọc/buộc skip"     -> "Hoán đổi đã đọc/buộc skip"
     IDS_OPTION_RET             "Quyết định"                           -> "OK"
-    12 ON/OFF labels          "ＯＮ Bật" / "ＯＦＦ Tắt"              -> "ＯＮ" / "ＯＦＦ"
-                               "ＯＮ　　 ＯＦＦ    Bật    Tắt"       -> "ＯＮ　　 ＯＦＦ"
+    12 ON/OFF labels          "ＯＮ Bật" / "ＯＦＦ Tắt"              -> "ON" / "OFF"
+                               "ＯＮ　　 ＯＦＦ    Bật    Tắt"       -> "ON　　 OFF"
 
 The first one drew the Japanese word 強制 in front of the Vietnamese label; the second was so long
 that it ran over the volume slider (the label column ends where "Nhỏ" begins). The third was the
@@ -25,6 +26,10 @@ cursor, drawn in front of "Cancel", covered the end of "Quyết định"; "OK" i
 (Option, skip flags, love gauge, face icon, voice) carried a Vietnamese gloss after each word, which
 was wanted gone: ON / OFF alone read fine. The two voice-list strings lay both words out in one
 string, so only their tail is cut and the gap between ＯＮ and ＯＦＦ stays as it was.
+The words themselves were the FULL-WIDTH letters ＯＮ / ＯＦＦ, which the font draws from its
+Japanese set (a thin sans with wide gaps, "O N", "O F F"), unlike every other label: they are
+written as plain ASCII ON / OFF, which uses the same Latin letters as the rest of the menu. Each
+label keeps its x position (it is set by the exe), so the cursor still stands in front of it.
 
 The mod writes its accented letters as stand-in code points (see scripts/reine-font/vn_alias.py),
 so nothing here is retyped: each label is cut with a pattern and whatever is kept stays byte for
@@ -32,7 +37,9 @@ byte. Idempotent: a label that no longer matches is left as it is. The pool is r
 gbnl.GBNL.build(), which is first checked to reproduce the stock file bit for bit.
 
 --install copies the result over <SYSTEM.cpk of the mod> after saving the old one in --backup-dir
-(default C:/Otome/_backup_reine_option_text). It refuses while Ryujinx is running.
+(default C:/Otome/_backup_reine_option_text, file name --backup-name). It refuses while Ryujinx
+is running. --in-place writes into <SYSTEM.cpk of the mod> only the 4 KiB pages that differ (the
+repack keeps the file size), which works while Ryujinx holds the file open.
 """
 import argparse
 import os
@@ -48,8 +55,14 @@ import gbnl                                          # noqa: E402
 
 TARGET = 'DATABASE/strOption.gstr'
 
-ON_OFF = re.compile(r'^(ＯＮ|ＯＦＦ)\s+\S+\s*$')                    # "ＯＮ Bật"  -> "ＯＮ"
-ON_OFF_PAIR = re.compile(r'^(ＯＮ\s+ＯＦＦ)\s+\S+\s+\S+\s*$')       # "ＯＮ　　 ＯＦＦ  Bật  Tắt"
+ON_OFF = re.compile(r'^(ＯＮ|ＯＦＦ)(?:\s+\S+)?\s*$')               # "ＯＮ Bật", "ＯＮ" -> "ON"
+ON_OFF_PAIR = re.compile(r'^(ＯＮ\s+ＯＦＦ)(?:\s+\S+\s+\S+)?\s*$')  # "ＯＮ　　 ＯＦＦ  Bật  Tắt"
+FULL_TO_ASCII = str.maketrans('ＯＮＦ', 'ONF')                     # only the letters, never the gap
+
+
+def ascii_word(m):
+    """The matched ON / OFF word(s) in ASCII letters; the spaces between a pair are kept."""
+    return m.group(1).translate(FULL_TO_ASCII)
 
 # (record id, pattern, replacement for the first match)
 FIXES = [
@@ -59,13 +72,13 @@ FIXES = [
     ('IDS_OPTION_KEY_CONFIG_SKIP_TYPE', re.compile(r'^(\S+ \S+ )\S+ \S+ (\S+ \S+ skip)$'), r'\1\2'),
     # "Quyết định" (two words) -> "OK": the cursor, drawn in front of "Cancel", sat on top of its last letters
     ('IDS_OPTION_RET',            re.compile(r'^\S+ \S+$'), 'OK'),
-] +[(i, ON_OFF, r'\1') for i in (
+] +[(i, ON_OFF, ascii_word) for i in (
     'IDS_OPTION_ON', 'IDS_OPTION_OFF',
     'IDS_OPTION_SKIP_FLAG_ON', 'IDS_OPTION_SKIP_FLAG_OFF',
     'IDS_OPTION_LOVE_ON', 'IDS_OPTION_LOVE_OFF',
     'IDS_OPTION_FACE_ON', 'IDS_OPTION_FACE_OFF',
     'IDS_OPTION_VOICE_ITEM_ON', 'IDS_OPTION_VOICE_ITEM_OFF',
-)] + [(i, ON_OFF_PAIR, r'\1') for i in (
+)] + [(i, ON_OFF_PAIR, ascii_word) for i in (
     'IDS_OPTION_VOICE_ITEM', 'IDS_OPTION_VOICE_EACH_ITEM',
 )]
 
@@ -107,14 +120,50 @@ def ryujinx_running():
     return 'Ryujinx.exe' in out
 
 
+def install_in_place(a, c):
+    """Write into a.src only the 4 KiB pages where a.out differs. Ryujinx keeps SYSTEM.cpk open,
+    so the file cannot be replaced while it runs, but it can be written into; the repack keeps the
+    file's size and every other entry's offset (entries are 2048-aligned), so only the TOC row and
+    the strOption.gstr slot change. The database is read at start-up: restart the game to see it."""
+    with open(a.out, 'rb') as fh:
+        buf = fh.read()
+    if len(buf) != len(c.raw):
+        raise SystemExit('the new file is %d bytes, the old one %d: use --install with the game '
+                         'closed' % (len(buf), len(c.raw)))
+    pages = [i for i in range(0, len(buf), 4096) if buf[i:i + 4096] != c.raw[i:i + 4096]]
+    with open(a.src, 'rb') as fh:
+        if fh.read() != c.raw:                       # someone rewrote it since we read it
+            raise SystemExit('%s changed while this ran - nothing written, run again' % a.src)
+    os.makedirs(a.backup_dir, exist_ok=True)
+    bak = os.path.join(a.backup_dir, a.backup_name or os.path.basename(a.src))
+    if os.path.exists(bak):
+        raise SystemExit('%s already exists - not overwriting an earlier backup' % bak)
+    shutil.copyfile(a.src, bak)
+    with open(a.src, 'r+b') as fh:
+        for i in pages:
+            fh.seek(i)
+            fh.write(buf[i:i + 4096])
+    with open(a.src, 'rb') as fh:
+        if fh.read() != buf:
+            raise SystemExit('read-back differs from %s - restore %s' % (a.out, bak))
+    print('wrote %d changed 4 KiB pages into %s, read back clean (old file saved as %s)'
+          % (len(pages), a.src, bak))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     ap.add_argument('src', help="the mod's SYSTEM.cpk")
     ap.add_argument('out', help='where to write the fixed SYSTEM.cpk')
     ap.add_argument('--install', action='store_true',
                     help='copy OUT over SRC (old SRC goes to --backup-dir)')
+    ap.add_argument('--in-place', action='store_true',
+                    help='write into SRC only the 4 KiB pages where OUT differs (same size only); '
+                         'works while Ryujinx holds the file open')
     ap.add_argument('--backup-dir', default='C:/Otome/_backup_reine_option_text')
+    ap.add_argument('--backup-name', help='file name of the backup (default: the name of SRC)')
     a = ap.parse_args()
+    if hasattr(sys.stdout, 'reconfigure'):          # a cp932 console cannot print ậ
+        sys.stdout.reconfigure(errors='backslashreplace')
 
     c = _cpk.CPK(a.src)
     rows = {full: r for _i, full, r in c.files()}
@@ -144,14 +193,16 @@ def main():
     c.repack(a.out, {TARGET: new})
     print('changed %d labels, wrote %s' % (len(changed), a.out))
 
-    if a.install:
+    if a.in_place:
+        install_in_place(a, c)
+    elif a.install:
         if ryujinx_running():
             raise SystemExit('Ryujinx is running - close the game, then run again with --install')
         with open(a.src, 'rb') as fh:
             if fh.read() != c.raw:                   # someone rebuilt it since we read it
                 raise SystemExit('%s changed while this ran - nothing installed, run again' % a.src)
         os.makedirs(a.backup_dir, exist_ok=True)
-        bak = os.path.join(a.backup_dir, os.path.basename(a.src))
+        bak = os.path.join(a.backup_dir, a.backup_name or os.path.basename(a.src))
         if os.path.exists(bak):
             raise SystemExit('%s already exists - not overwriting an earlier backup' % bak)
         shutil.copy2(a.src, bak)

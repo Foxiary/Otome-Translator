@@ -61,17 +61,47 @@ Chỗ còn hở kiểu "def ault", "Quyế t", "t h" là hình dạng glyph (mó
 bên phải thân chữ): font đóng gói advance = hộp mực, mà engine cắt mực ngoài advance, nên chỉ vẽ lại glyph
 mới sửa được, bước đều tay không chạm tới.
 
-**`--zero-spacing`** (mặc định tắt): bỏ khoảng cách chữ riêng của từng đối tượng chữ. Đối tượng có
-`[+0x15c]` (đặt cùng giãn dòng `[+0x160]` qua `0x1094f0`), cộng vào bút sau mỗi chữ (`0x107840`), và bản
-sao `[+0x4c]` trong pass xuống dòng (`0x107450`, `0x1074ac`). Menu Option có giá trị 0 nên không thấy gì, nhưng
-**màn thư** ("Ta cần thu thập đầy đủ thông tin…") đặt giãn rộng cho kana: ở ảnh 2000 px khe giữa các chữ
-Latin là 11–16 px dù bề rộng chữ khác nhau (bước = advance + hằng số), và dòng "…trên cương vị" tràn ra
-ngoài khung giấy. Ba lệnh `ldr s1,…` thành `fmov s1,wzr`, đúng ba chỗ CxM-VI vá
-(CxM `0x17C2D0`, `0x17C32C`, `0x17C720`, xem `scripts/coderealize-text-spacing/text_spacing.py`).
-Chỗ đọc `[+0x15c]` thứ tư (`0x108040`) là khoảng sau ảnh/icon chèn trong chữ, để nguyên. Thoại
-(drawer 2) không đọc trường này.
+**`--zero-spacing`** (mặc định tắt): bỏ khoảng cách chữ riêng của từng *đối tượng chữ* (drawer 1).
+Đối tượng có `[+0x15c]` (đặt cùng giãn dòng `[+0x160]` qua `0x1094f0`), cộng vào bút sau mỗi chữ
+(`0x107840`), và bản sao `[+0x4c]` trong pass xuống dòng (`0x107450`, `0x1074ac`). Ba lệnh `ldr s1,…`
+thành `fmov s1,wzr`, đúng ba chỗ CxM-VI vá (CxM `0x17C2D0`, `0x17C32C`, `0x17C720`, xem
+`scripts/coderealize-text-spacing/text_spacing.py`). Chỗ đọc thứ tư (`0x108040`) là khoảng sau icon chèn
+trong chữ, để nguyên. **Nó không chạm màn thư**: ảnh chụp lại sau khi cài giống hệt từng pixel, vì
+màn thư là chữ layout (drawer 2), xem `--invite-spacing`. Màn Option có giá trị 0 nên cũng không đổi;
+chưa thấy màn nào cần nó, giữ lại vì vô hại.
 
-    python text_step.py <main> <main mới> --tighten 4 --tighten-set 4 --overlap --zero-spacing --ips <thư mục> --merge-ips
+**`--invite-spacing N`** (mặc định: để nguyên 16): màn thư mời của các hiệp sĩ (`AdvUiInvite`, chữ
+trong `DATABASE/dbAdvInvite.gbin` của SYSTEM.cpk, "Ta cần thu thập đầy đủ thông tin…") là chữ layout
+(drawer 2). Nó chép cfg chữ 56 byte từ .rodata `0x24E980` (`0x4b0c0`, rồi `0xc0bf0` dựng chữ): word 3 = 2
+(bước = bề rộng glyph + giãn), **word 4 = giãn ngang 16 đơn vị font**, vòng layout cộng vào mỗi chữ
+(`0xc26f8 ldr w9,[x21,#0x64]`). Kana cần vậy, chữ Latin thì cách nhau ~15 px ở ảnh 2000 px. Đo trên ảnh
+(scale glyph 0,495 px/đơn vị từ chiều cao T và n): phần dư mỗi cặp chữ trung bình 16,4 đơn vị, đúng word
+này. Chỉ màn này đọc cfg đó (một lần `adrp/add` tới `0x24E980`). Sửa .rodata nên `main` được tính lại hash
+.rodata; IPS ghi word ở `0x24EA90` (địa chỉ + 0x100). Thoại là drawer 2 nhưng cfg khác, không đổi.
+Đã xem trong game (2026-12-18): khe chữ như thoại. Đo lại với giãn 0 thì bước = **advance** của glyph
+(0,5228 px/đơn vị ở ảnh 2000 px, sai số ≤ 2 px), không phải bề rộng bitmap.
+
+**`--invite-buffer`**: cũng màn thư đó cắt mọi lá thư ở **byte thứ 255**. Trong game dòng ký tên chỉ còn
+"Kỵ sĩ p", và chữ "p" kết thúc đúng ở byte 255 của chuỗi. Bản dịch cũ mất hẳn dòng ký tên, vì byte 255
+rơi vào giữa các dấu cách toàn khổ. Lý do: `0x4b108` lấy bộ đệm 256 byte trong đối tượng (`x19+0x20`),
+`0x4b118` gọi snprintf(bộ đệm, 0x100, "%s", thư), `0x4b124` gọi `0x27000` để thay `#Name[..]` bằng tên
+nhân vật chính (bỏ qua tham số kích thước, nới chuỗi tại chỗ), rồi `0xc2df0` chép kết quả vào vùng nhớ
+riêng (cấp phát theo strlen, không giới hạn). Thư tiếng Việt dài 256–399 byte (chữ có dấu là mã giả
+3 byte), thư JP và EN dưới 240. Đối tượng được cấp phát 0x168 byte ở `0x4ad90` và các trường dừng ở
+0x164. Không chỗ nào khác đọc bộ đệm: hàm vẽ `0x4ac50` chỉ dùng +0x10/+0x18/+0x120/+0x124/+0x160.
+Tool sửa 4 lệnh:
+
+| địa chỉ   | gốc                 | vá                   |
+|-----------|---------------------|----------------------|
+| `0x4ad90` | `mov w1,#0x168`     | `mov w1,#0x568` (cấp phát thêm 0x400 byte) |
+| `0x4b108` | `add x20,x19,#0x20` | `add x20,x19,#0x168` (bộ đệm ở cuối đối tượng) |
+| `0x4b118` | `mov w1,#0x100`     | `mov w1,#0x400` (kích thước snprintf) |
+| `0x4b124` | `mov w1,#0x100`     | `mov w1,#0x400` (`0x27000` không dùng) |
+
+Giới hạn còn lại: phần chữ **sau** thẻ `#Name[..]` phải dưới 450 byte, vì `0x27000` chép đuôi vào bộ
+đệm stack 0x1c2 byte. Các lá thư đặt tên ở cuối nên đuôi bằng 0.
+
+    python text_step.py <main> <main mới> --tighten 4 --tighten-set 4 --overlap --zero-spacing --invite-spacing 0 --invite-buffer --ips <thư mục> --merge-ips
 
 **`--merge-ips`**: mod chỉ có một file IPS cho mỗi build id, và phiên ô nhập tên
 (`scripts/rendfleur-name-entry/name_field.py --merge-into`) ghép các word của nó vào chính file này

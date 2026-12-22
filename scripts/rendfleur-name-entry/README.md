@@ -138,6 +138,12 @@ step instead, in place, 8 words:
   merging - the exe is read at start-up. Backups of the IPS before the first merge and of the old
   mod folder are in `C:\Otome\_backup_rendfleur_name_entry\`. Test:
   `python scripts/test_rendfleur_namefield.py`.
+  **Real Switch (Atmosphere): the IPS goes to `sd:/atmosphere/exefs_patches/<any name>/<BUILD ID>.ips`**
+  (e.g. `exefs_patches/RendfleurVN/61C457E1...00000000.ips`), not next to `main` in
+  `atmosphere/contents/0100B5800C0E4000/exefs/` - that folder only supplies NSO replacements
+  (`main`), as far as a 2026-12-16 test showed: the merged IPS (identical to the Ryujinx one,
+  SHA-256 checked over MTP) sat there and the name letters stayed off the underscores, while
+  Ryujinx, which reads `<mod>/exefs/*.ips`, was right. Not yet confirmed on the console after moving it.
 * The unit of the spacing is the **layout unit, half a picture pixel**, not a pixel: the first
   try (82) stepped 164 px (155 on a 2000 px screenshot - letters at 673, 818, 979, 1128 ... while
   the underscores are 77.7 apart). 41 = 82 px; it matches the marker's `41 * n`. Stock mode 2 is

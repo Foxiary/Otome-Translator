@@ -72,13 +72,20 @@ Cửa sổ Help của các màn chọn (nút ▼) có chữ ở hai nơi:
   và CPK giữ nguyên. Trước khi ghi nó kiểm `gbnl.GBNL.build()` tái tạo file bit-for-bit, và từ chối
   nếu chuỗi dùng chung với record khác. Độ rộng (đơn vị font, `advfont.ffu` đang cài): dòng dài nhất
   1274, dòng cũ dài nhất 1284 (vừa khung); dòng có phong thư 918 + hình.
-* `help_art.py` vẽ lại hai hình chữ nhật của `COMMON.tid` (896×1024 DXT5, lưu không nén) bằng
-  Newsreader 24pt SemiBold, cùng font với chữ trong cửa sổ: tiêu đề giữa thanh đen, chữ hoa cao 33 px
-  như `H` của bản Anh; nút B từ x=106, chữ hoa 30 px như `C`. Chữ Nhật gốc của nút B dài tới x=615,
-  câu Việt hết ở x≈490, dấu chồng (ổ) lên tới y=762, vẫn trong hàng của nút B (750–816). Chỉ các khối
-  4×4 trong hai hình được mã hoá lại (Pillow ≥ 11.2 ghi được DXT5, sai số alpha trung bình 1,3/255);
-  thanh đen dựng lại từ hàng 653 nên chạy lại cho đúng kết quả cũ. Cần thư mục font Newsreader
-  (`--font-dir`, mặc định `D:/VE/Font/Newsreader/static`).
+* `help_art.py` vẽ lại hai hình chữ nhật của `COMMON.tid` (896×1024 DXT5, lưu không nén):
+  * tiêu đề: Newsreader 24pt SemiBold giữa thanh đen, chữ hoa cao 33 px như `H` của bản Anh; thanh đen
+    dựng lại từ hàng 653. Cần thư mục font Newsreader (`--font-dir`, mặc định `D:/VE/Font/Newsreader/static`).
+  * nút B: vẽ bằng chính glyph của `WINDOW/FONT/advfont.ffu` trong cùng `SYSTEM.cpk` (lõi trắng, viền
+    đen), nên trông như hàng "✥Chọn Ⓐ Xác nhận" mà engine vẽ ngay trên. Số đo lấy từ ảnh chụp game
+    (khung 1080p rộng 1816 px trong ảnh 2000 px): chữ của cửa sổ này vẽ 0,516 px màn hình mỗi pixel glyph,
+    bước chữ = advance + 0,5 (khớp 4 dòng, sai lệch trung bình dưới 10 mức xám), bút bắt đầu 6 px sau mép
+    icon, tâm icon ngang hàng 58 của ô glyph 115 hàng. Ảnh vẽ 1:1 ở 1080p nên trong texture là tỉ lệ
+    0,5455 và khe 6,3 px.
+  * cụm icon B + chữ (~554 px) được căn giữa cửa sổ, tại x=321,5 của sprite: cụm chữ Nhật gốc (icon x=29
+    tới hết chữ x=615) cũng căn ở đó. Cụm mới nằm ở x 45..598, trong khoảng 29..615 mà hình Nhật chứng
+    minh sprite hiển thị được. Icon B được dời bằng cách chép nguyên 17×18 khối DXT5 (bước 4 px), không
+    mã hoá lại; công cụ tìm icon ở bất cứ đâu nên chạy lại cho đúng kết quả cũ.
+  * chỉ các khối 4×4 của hai hình được mã hoá lại (Pillow ≥ 11.2 ghi được DXT5).
 * `COMMON.tid` và `strKeyHelp.gstr` được nạp lúc game khởi động: cần khởi động lại game để thấy.
 
 ## "Quyết định" → "Xác nhận" ở các màn khác (`confirm_text.py`)

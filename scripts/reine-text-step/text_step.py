@@ -61,11 +61,16 @@ THE SAME ENGINE, A DIFFERENT BUILD
                          shorter than the advance made letters NARROWER, never
                          closer: needed for the two options above to mean anything.
                          `fcvtzs w8,s0 -> fcvtzs w8,s2` at 0x1068f8.
+        --zero-spacing   the per-object letter spacing reads CxM-VI zeroes (0x107450,
+                         0x1074ac, 0x107840); harmless here, the Option menu measures
+                         at zero extra spacing.
+        --invite-spacing N / --invite-buffer   the parchment letter screen, which is
+                         drawer 2 layout text: its cfg spacing word (.rodata 0x24E990,
+                         16 for kana) and the 256-byte buffer that cut every letter at
+                         byte 255 (object grown by 0x400 at 0x4ad90).
 
-    NOT touched: drawer 2 (layout text: choices, message styles - its step is
-    already scale * (advance + style spacing)) and the per-UI spacing / pitch reads
-    that CxM zeroed (0x107450, 0x1074ac, 0x107840; the Option menu measures at zero
-    extra spacing, so there is nothing to remove). CxM also subtracts 12 font units
+    NOT touched otherwise: drawer 2 (layout text: dialogue, choices - its step is
+    already scale * (advance + style spacing)). CxM also subtracts 12 font units
     per letter because its 2021 font is padded that much (7.5 units of side bearing
     on a 50-unit cap); this mod's advfont is packed to the ink box, so --tighten is
     the knob here, not a constant.
@@ -182,7 +187,73 @@ _STOCK.update(_SPACING_STOCK)
 FMOV_S1_WZR = 0x1E2703E1
 
 
-def patches(tighten=0, tighten_set=None, overlap=False, zero_spacing=False):
+# The parchment letter screen (AdvUiInvite, the knights' invitations of
+# DATABASE/dbAdvInvite.gbin) is layout text - drawer 2, not a text object - so none of the
+# above reaches it. It copies its 56-byte text cfg from .rodata (0x4b0c0: memcpy from
+# 0x24E980, then 0xc0bf0 builds the text). Word 3 = 2 (step = glyph width + spacing), word 4
+# = h spacing 16 font units, added to every letter by the layout loop (0xc26f8 ldr w9,
+# [x21,#0x64]): good for kana, ~8 px between Latin letters at 1080p. Measured off a
+# screenshot the extra between letters is 16.4 units on average. Only that screen reads it.
+INVITE_SPACING_ADDR = 0x24E990          # .rodata, cfg 0x24E980 + 0x10
+INVITE_SPACING_STOCK = 16
+
+# The same screen copies the letter into a 256-byte buffer inside its object before laying it
+# out: 0x4b108 `add x20,x19,#0x20`, 0x4b118 snprintf(x20, 0x100, "%s", text), 0x4b124
+# 0x27000(x20, 0x100) puts the heroine's name in for #Name[..] (it ignores that size and grows
+# the string in place), 0xc2df0(text object, x20) copies the result into its own allocation
+# (strlen + 0x50 per letter, no limit). So a letter stops at byte 255: the Vietnamese ones are
+# 280-400 bytes (3-byte pseudo code points), and the signature was cut ("Ky si p" in game,
+# exactly byte 255; the old text lost the whole line). The object is allocated with 0x168 bytes
+# at 0x4ad90 (fields up to 0x164; the buffer is read nowhere else - the draw callback 0x4ac50
+# uses +0x10/+0x18/+0x120/+0x124/+0x160). --invite-buffer allocates 0x400 more and moves the
+# buffer there: object 0x568, buffer 0x168..0x567, both sizes 0x400. Text after a #Name[..] tag
+# must stay under 450 bytes (0x27000 copies the tail into a 0x1c2-byte stack buffer); the
+# letters put the name last.
+INVITE_OBJ_SIZE = 0x168
+INVITE_BUF_SIZE = 0x400
+_INVITE_BUF_STOCK = {0x04AD90: 0x52802D01,     # mov w1,#0x168      object size (allocator 0xeb700)
+                     0x04B108: 0x91008274,     # add x20,x19,#0x20  the letter buffer
+                     0x04B118: 0x321803E1,     # mov w1,#0x100      snprintf size
+                     0x04B124: 0x321803E1}     # mov w1,#0x100      size passed to 0x27000 (unused)
+_STOCK.update(_INVITE_BUF_STOCK)
+
+
+def _movz_w(rd, imm):
+    return 0x52800000 | (imm << 5) | rd
+
+
+def _add_x_imm(rd, rn, imm):
+    return 0x91000000 | (imm << 10) | (rn << 5) | rd
+
+
+def _invite_buffer_patches():
+    return [(0x04AD90, _INVITE_BUF_STOCK[0x04AD90], _movz_w(1, INVITE_OBJ_SIZE + INVITE_BUF_SIZE),
+             'mov w1,#0x168 -> #%#x  (letter object + a %#x-byte text buffer)'
+             % (INVITE_OBJ_SIZE + INVITE_BUF_SIZE, INVITE_BUF_SIZE)),
+            (0x04B108, _INVITE_BUF_STOCK[0x04B108], _add_x_imm(20, 19, INVITE_OBJ_SIZE),
+             'add x20,x19,#0x20 -> #%#x  (the buffer at the end of the object)' % INVITE_OBJ_SIZE),
+            (0x04B118, _INVITE_BUF_STOCK[0x04B118], _movz_w(1, INVITE_BUF_SIZE),
+             'mov w1,#0x100 -> #%#x  (snprintf size)' % INVITE_BUF_SIZE),
+            (0x04B124, _INVITE_BUF_STOCK[0x04B124], _movz_w(1, INVITE_BUF_SIZE),
+             'mov w1,#0x100 -> #%#x  (size passed to the #Name pass)' % INVITE_BUF_SIZE)]
+
+
+def _ro_off(original, addr):
+    """Offset in the .rodata segment of the memory address `addr`."""
+    mem = struct.unpack_from('<I', original, 0x24)[0]               # rodata memory offset
+    return addr - mem
+
+
+def invite_spacing(original):
+    """The letter screen's h spacing (stock 16), or ValueError for a value this tool never writes."""
+    ro = dict(nso_segments(original))['rodata']
+    v = struct.unpack_from('<i', ro, _ro_off(original, INVITE_SPACING_ADDR))[0]
+    if not 0 <= v <= INVITE_SPACING_STOCK:
+        raise ValueError('letter-screen spacing word holds %d - not stock and not this tool\'s' % v)
+    return v
+
+
+def patches(tighten=0, tighten_set=None, overlap=False, zero_spacing=False, invite_buffer=False):
     """The patch list.
 
     `tighten` = font columns taken off the pen step of every letter on the flag-clear
@@ -209,6 +280,9 @@ def patches(tighten=0, tighten_set=None, overlap=False, zero_spacing=False):
 
     `zero_spacing` drops the per-object letter spacing (see _SPACING_STOCK) from the pen and
     from the wrap pass, as CxM-VI does.
+
+    `invite_buffer` lets the letter screen take letters longer than 255 bytes (see
+    _INVITE_BUF_STOCK).
     """
     out = _patches_clear(tighten)
     if tighten_set is not None:
@@ -228,6 +302,8 @@ def patches(tighten=0, tighten_set=None, overlap=False, zero_spacing=False):
     if zero_spacing:
         out += [(addr, old, FMOV_S1_WZR, 'ldr s1,[x19,#%#x] -> fmov s1,wzr  (no per-object letter spacing)'
                  % (0x15C if addr == 0x107840 else 0x4C)) for addr, old in sorted(_SPACING_STOCK.items())]
+    if invite_buffer:
+        out += _invite_buffer_patches()
     return sorted(out)
 
 
@@ -295,18 +371,19 @@ def _matches(text, plist):
 
 
 def detect_full(text):
-    """(state, tighten, tighten_set, overlap, zero_spacing) of a main's .text:
-    ('stock', 0, None, False, False), or ('patched', n, m, o, z) with the values it was built
-    with (m None = flag-set path untouched).
+    """(state, tighten, tighten_set, overlap, zero_spacing, invite_buffer) of a main's .text:
+    ('stock', 0, None, False, False, False), or ('patched', n, m, o, z, ib) with the values it
+    was built with (m None = flag-set path untouched).
     Every known site must hold exactly what that variant writes (or its stock word);
     anything else is refused."""
     if _matches(text, []):
-        return 'stock', 0, None, False, False
-    for z, o in ((False, False), (False, True), (True, False), (True, True)):
-        for m in [None, 0] + TIGHTEN_CANDIDATES:
-            for n in [0] + TIGHTEN_CANDIDATES:
-                if _matches(text, patches(n, m, o, z)):
-                    return 'patched', n, m, o, z
+        return 'stock', 0, None, False, False, False
+    for ib in (False, True):
+        for z, o in ((False, False), (False, True), (True, False), (True, True)):
+            for m in [None, 0] + TIGHTEN_CANDIDATES:
+                for n in [0] + TIGHTEN_CANDIDATES:
+                    if _matches(text, patches(n, m, o, z, ib)):
+                        return 'patched', n, m, o, z, ib
     first = state(text, _BASE)
     if first == 'mixed':
         raise ValueError('some sites are patched and some are not - refusing to guess')
@@ -321,37 +398,59 @@ def detect(text):
     return detect_full(text)[:2]
 
 
-def patched_text(original, tighten=0, tighten_set=None, overlap=False, zero_spacing=False):
-    """(patched .text bytes, state it started in, the other segments)."""
+def patched_text(original, tighten=0, tighten_set=None, overlap=False, zero_spacing=False,
+                 invite=None, invite_buffer=False):
+    """(patched segments, state it started in). `invite` = the letter screen's h spacing
+    (None = stock 16), `invite_buffer` its 1 KB text buffer."""
     check_build(original)
+    invite_spacing(original)
     segs = dict(nso_segments(original))
+    ro = bytearray(segs['rodata'])
+    struct.pack_into('<i', ro, _ro_off(original, INVITE_SPACING_ADDR),
+                     INVITE_SPACING_STOCK if invite is None else _check_invite(invite))
+    segs['rodata'] = bytes(ro)
     text = bytearray(segs['text'])
     start = detect_full(text)[0]
     # back to stock first, so a site the new variant does not touch is not left behind
     for addr, old in _STOCK.items():
         struct.pack_into('<I', text, addr, old)
-    for addr, _old, new, _why in patches(tighten, tighten_set, overlap, zero_spacing):
+    for addr, _old, new, _why in patches(tighten, tighten_set, overlap, zero_spacing, invite_buffer):
         struct.pack_into('<I', text, addr, new)
     segs['text'] = bytes(text)
     return segs, start
 
 
-def apply(original, tighten=0, tighten_set=None, overlap=False, zero_spacing=False):
+def _check_invite(v):
+    if not isinstance(v, int) or not 0 <= v <= INVITE_SPACING_STOCK:
+        raise ValueError('--invite-spacing must be a whole number 0..%d' % INVITE_SPACING_STOCK)
+    return v
+
+
+def apply(original, tighten=0, tighten_set=None, overlap=False, zero_spacing=False, invite=None,
+          invite_buffer=False):
     """(new NSO bytes, state it started in)."""
-    segs, start = patched_text(original, tighten, tighten_set, overlap, zero_spacing)
+    segs, start = patched_text(original, tighten, tighten_set, overlap, zero_spacing, invite,
+                               invite_buffer)
     return build(original, segs), start
 
 
-def verify(original, produced, tighten=0, tighten_set=None, overlap=False, zero_spacing=False):
+def verify(original, produced, tighten=0, tighten_set=None, overlap=False, zero_spacing=False,
+           invite=None, invite_buffer=False):
     """Re-read `produced`: None when it is exactly `original` plus the patches."""
     before = dict(nso_segments(original))
     after = dict(nso_segments(produced))
-    if after['rodata'] != before['rodata'] or after['data'] != before['data']:
-        return 'rodata/data differ from the original'
+    if after['data'] != before['data']:
+        return 'data differs from the original'
+    ro_b, ro_a, at = before['rodata'], after['rodata'], _ro_off(original, INVITE_SPACING_ADDR)
+    want = INVITE_SPACING_STOCK if invite is None else invite
+    if len(ro_a) != len(ro_b) or ro_a[:at] != ro_b[:at] or ro_a[at + 4:] != ro_b[at + 4:] \
+            or struct.unpack_from('<i', ro_a, at)[0] != want:
+        return 'rodata differs from the original beyond the letter-screen spacing word'
     a, b_ = before['text'], after['text']
     if len(a) != len(b_):
         return '.text changed size'
-    sites = {addr: new for addr, _o, new, _w in patches(tighten, tighten_set, overlap, zero_spacing)}
+    sites = {addr: new for addr, _o, new, _w in
+             patches(tighten, tighten_set, overlap, zero_spacing, invite_buffer)}
     for off in range(0, len(a), 4):
         want = sites.get(off, _STOCK.get(off, struct.unpack_from('<I', a, off)[0]))
         if struct.unpack_from('<I', b_, off)[0] != want:
@@ -364,14 +463,18 @@ def verify(original, produced, tighten=0, tighten_set=None, overlap=False, zero_
     return None
 
 
-def ips(original, tighten=0, tighten_set=None, overlap=False, zero_spacing=False):
-    """IPS bytes that turn the stock main into the patched one (one record per run of words)."""
+def ips(original, tighten=0, tighten_set=None, overlap=False, zero_spacing=False, invite=None,
+        invite_buffer=False):
+    """IPS bytes that turn the stock main into the patched one (one record per run of words).
+    The letter-screen word is written only when `invite` is given (offsets are memory
+    address + 0x100 in every segment)."""
     check_build(original)
     text = dict(nso_segments(original))['text']
     detect_full(text)
+    invite_spacing(original)
     out = bytearray(b'PATCH')
     runs = []
-    for addr, _old, new, _why in sorted(patches(tighten, tighten_set, overlap, zero_spacing)):
+    for addr, _old, new, _why in sorted(patches(tighten, tighten_set, overlap, zero_spacing, invite_buffer)):
         if runs and runs[-1][0] + 4 * len(runs[-1][1]) == addr:
             runs[-1][1].append(new)
         else:
@@ -379,6 +482,9 @@ def ips(original, tighten=0, tighten_set=None, overlap=False, zero_spacing=False
     for addr, words in runs:
         data = b''.join(struct.pack('<I', w) for w in words)
         out += (addr + NSO_HEADER).to_bytes(3, 'big') + len(data).to_bytes(2, 'big') + data
+    if invite is not None:
+        out += (INVITE_SPACING_ADDR + NSO_HEADER).to_bytes(3, 'big') + (4).to_bytes(2, 'big') \
+            + struct.pack('<i', _check_invite(invite))
     return bytes(out + b'EOF')
 
 
@@ -405,7 +511,7 @@ def merge_ips(existing, ours):
     """`ours` plus every record of `existing` that touches none of this tool's sites, so an
     IPS another tool shares (the mod has one per build id) keeps the other tool's words.
     A record of theirs overlapping one of ours is refused rather than guessed at."""
-    sites = [(addr + NSO_HEADER, addr + NSO_HEADER + 4) for addr in _STOCK]
+    sites = [(addr + NSO_HEADER, addr + NSO_HEADER + 4) for addr in list(_STOCK) + [INVITE_SPACING_ADDR]]
     theirs = [r for r in _ips_records(existing)
               if not any(r[0] < hi and lo < r[0] + r[2] for lo, hi in sites)]
     mine = _ips_records(ours)
@@ -454,6 +560,12 @@ def main():
     ap.add_argument('--zero-spacing', action='store_true',
                     help='drop the per-object letter spacing (wide-set kana screens such as the '
                          'letter screen), as CxM-VI does')
+    ap.add_argument('--invite-spacing', type=int, default=None, metavar='N',
+                    help='h spacing of the letter screen (knights\' invitations), font units; stock '
+                         '16, which is for kana. Default: stock')
+    ap.add_argument('--invite-buffer', action='store_true',
+                    help='let the letter screen show letters longer than 255 bytes (stock cuts them '
+                         'there: the Vietnamese signature line went missing)')
     ap.add_argument('--merge-ips', action='store_true',
                     help='if the IPS file already exists, keep its records that touch none of this '
                          "tool's sites (another tool's patches in the same build-id IPS)")
@@ -465,16 +577,19 @@ def main():
 
     original = open(a.nso, 'rb').read()
     if a.check:
-        st, n, m, o, z = detect_full(dict(nso_segments(original))['text'])
-        print('%s (tighten %g, tighten-set %s, overlap %s, zero-spacing %s)' % (st, n, m, o, z))
+        st, n, m, o, z, ib = detect_full(dict(nso_segments(original))['text'])
+        print('%s (tighten %g, tighten-set %s, overlap %s, zero-spacing %s, invite-spacing %d, '
+              'invite-buffer %s)' % (st, n, m, o, z, invite_spacing(original), ib))
         return 0
     if not a.out and not a.ips:
         ap.error('give an output main, --ips, or --check')
 
     produced = None
     if a.out:
-        produced, start = apply(original, a.tighten, a.tighten_set, a.overlap, a.zero_spacing)
-        bad = verify(original, produced, a.tighten, a.tighten_set, a.overlap, a.zero_spacing)
+        produced, start = apply(original, a.tighten, a.tighten_set, a.overlap, a.zero_spacing,
+                                a.invite_spacing, a.invite_buffer)
+        bad = verify(original, produced, a.tighten, a.tighten_set, a.overlap, a.zero_spacing,
+                     a.invite_spacing, a.invite_buffer)
         if bad:
             print('!! CHECK FAILED - %s' % bad)
             return 1
@@ -482,8 +597,11 @@ def main():
         with open(a.out, 'wb') as fh:
             fh.write(produced)
         print('%s: %s -> %d words, %s bytes -> %s' % (
-            os.path.basename(a.nso), start, len(patches(a.tighten, a.tighten_set, a.overlap, a.zero_spacing)), format(len(produced), ','), a.out))
-    ips_bytes = ips(original, a.tighten, a.tighten_set, a.overlap, a.zero_spacing)
+            os.path.basename(a.nso), start,
+            len(patches(a.tighten, a.tighten_set, a.overlap, a.zero_spacing, a.invite_buffer)),
+            format(len(produced), ','), a.out))
+    ips_bytes = ips(original, a.tighten, a.tighten_set, a.overlap, a.zero_spacing, a.invite_spacing,
+                    a.invite_buffer)
     if a.ips:
         path = a.ips
         if os.path.isdir(path) or path.endswith(('/', '\\')):

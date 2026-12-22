@@ -5,32 +5,37 @@ size the text of the A / B choice bubbles (the Ravir "timed choice" screen) to i
 
     python bubble_scale.py <STORY.cpk> --check
     python bubble_scale.py <STORY.cpk> --in-place [--backup-dir DIR]
-    python bubble_scale.py <STORY.cpk> --check --rows 6.0 --floor 0.5
+    python bubble_scale.py <STORY.cpk> --check --floor 0.4 --max-lines 4 --margin 5 [--system SYSTEM.cpk]
 
 THE PROBLEM
-    The two egg-shaped bubbles were drawn for Japanese: 2-4 characters, written one under the
-    other. The layout wraps by width and the box is about one character wide, so EVERY Latin
-    letter (and every space) gets a row of its own; the row pitch is proportional to the text
-    scale. Photographed on a Switch at #Scale[1.0], "Chấp nhận?" (10 rows, pitch ~28 px) was 290 px
-    tall in an egg with room for ~6 rows: the first two letters hid under the A / B badge and the
-    "?" hung out of the bottom. The 2023 mod put #Scale[0.7] on every block, which kept most
-    answers inside; the global change to 1.0 (reine-font/set_scale.py) made them overflow.
+    The two egg-shaped bubbles were made for Japanese: 2-4 characters written in a column. The
+    exe lays the answer out in VERTICAL writing (layout mode 5), so every Latin letter and every
+    space took a row and a Vietnamese answer stood taller than the egg at any #Scale.
+    bubble_layout.py switches the exe to horizontal, centred text (mode 2). The engine never wraps
+    a line by itself: it breaks only at a line feed (LF, CR LF, a literal \n or #n).
 
 WHAT THIS DOES
-    Sets the leading `#Scale[x.y]` tag of each bubble choice to the largest size at which `rows`
-    rows of the string still fit. A block that has the tag only gets its digits rewritten; one whose
-    tag was cut off by `reine-font/set_scale.py --strip` gets it back in front of the text (the
-    strip left the 11 bytes it freed as NULs at the end of the block, so the tag always fits). The
-    block keeps its length, so nothing moves:
+    Gives each answer line breaks and a `#Scale` so that every line stays in the white of the egg,
+    clear of its ring, badge and curls. A space is turned into a LF (same length, nothing moves).
+    Widths are the advances of WINDOW/FONT/advfont.ffu read from the SYSTEM.cpk next to STORY.cpk
+    (of the stored text, i.e. the mod's pseudo code points, which is what the font holds).
 
-        scale = clamp( floor_to_0.1( ROWS / characters ), FLOOR, 1.0 )     ROWS = 6.4, FLOOR = 0.5
+    The egg, from in-game screenshots (Ryujinx window, 1774 px for the 1280 px screen):
+      * a line is the 115-unit font cell tall, 60 px at #Scale[1.0]; 0.522 px per unit;
+      * the block of lines is centred on row 389 whatever the number of lines, each line centred
+        across ("Điều\ntra" at 1.0 and "Cảm\nkích" at 0.9 were photographed to check this);
+      * FREE holds the free half-width, row by row: +-57 px under the A / B badge, +-112 px at
+        rows 390-416, then the two curls leave a channel of +-55 px from row 418; the egg ends at
+        508. A line needs half its width + MARGIN at every row it covers (accent to foot, and the
+        part below the baseline for g, p, q, y and the dot under a letter).
+    Every way of breaking at the spaces, up to MAX_LINES lines, is tried; the largest scale wins,
+    but fewer lines are kept when they lose only 0.1 ("Cảm kích" stays one line at 0.9). An answer
+    that does not fit even at FLOOR keeps one line at FLOOR and is noted.
 
-        characters:  <=6    7    8    9    10   11+
-        scale:       1.0   0.9  0.8  0.7  0.6   0.5
-
-    One character = one row, spaces included, which is the worst case the photo shows; a
-    narrower text at a small scale may pair letters in a row, so this errs on the big side of
-    "fits". It is a model fitted to one photo, NOT confirmed in game: tune --rows / --floor.
+    A block that has the tag gets it rewritten; one whose tag was cut off by
+    `reine-font/set_scale.py --strip` gets it back in front of the text (the strip left the 11
+    bytes it freed as NULs at the end of the block, so the tag always fits); at 1.0 the tag is
+    taken off. The block keeps its length, so nothing moves.
 
 WHICH CALLS
     The choice call (opcode 0x17e48 in every script that has A/B bubbles; 278 calls in 49
@@ -56,22 +61,124 @@ sys.path.insert(0, os.path.join(here, '..', 'reine-font'))
 from vn_alias import PSEUDO  # noqa: E402
 
 BUBBLE_CALL = 0x17e48
-ROWS = 6.4          # rows of text that fit an egg at scale 1.0
-FLOOR = 0.5         # never smaller than this
+FLOOR = 0.4         # never smaller than this
+MAX_LINES = 4
 MAX_CHARS = 18      # a longer answer is not a bubble answer (969.DAT quotes)
+FONT = 'WINDOW/FONT/advfont.ffu'
+UNKNOWN = 50        # advance assumed for a character the font has no glyph for
 TAG = re.compile(rb'^#Scale\[(\d\.\d)\]')
+
+# --- the egg, measured on in-game screenshots (Ryujinx window: the 1280x720 screen is 1774 px
+# wide, so 1 px here = 0.72 screen px; every number below is in those window px) ------------
+PX = 60.0 / 115     # px per advfont unit at #Scale[1.0]: a line is the 115-unit font cell, 60 px
+Y_CENTER = 389      # the block of lines is centred on this row, whatever the number of lines
+INK_TOP = 0.15      # of a line: room above the highest accent
+BASELINE = 0.75     # of a line: where the baseline sits
+DESCENT = 0.20      # of a line: below the baseline for g, p, q, y and the dot under ạ ệ ọ ...
+MARGIN = 5          # px kept free between a letter and the pattern
+TOP = 274           # the A / B badge ends above this row
+FREE_FROM = 274     # FREE[i] = free half-width (px from the egg's centre line) at row
+FREE_STEP = 2       #   FREE_FROM + i * FREE_STEP: white of the egg, up to its coloured ring
+FREE = (            #   and, from row 418, the two curls
+    57, 58, 60, 62, 64, 65, 67, 68, 70, 71, 73, 75, 76, 77, 79, 80, 82, 83, 84, 85, 86, 87,
+    88, 90, 91, 92, 92, 94, 94, 95, 96, 97, 98, 98, 99, 100, 101, 102, 102, 103, 103, 104, 104,
+    105, 106, 106, 106, 108, 108, 108, 108, 109, 110, 110, 110, 110, 110, 111, 111, 111, 111,
+    112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112,                      # rows 274-416
+    64, 62, 60, 57, 57, 56, 56, 55, 55, 55, 55, 55, 55, 56, 56, 56, 57, 58, 58, 60, 62, 64,
+    66, 68, 69, 59, 57, 56, 56, 56, 56, 57,                                    # 418-480 curls
+    67, 71, 81, 81, 81, 80, 79, 76, 74, 72, 70, 68, 65, 59)                    # 482-508 bottom
+BOTTOM = FREE_FROM + FREE_STEP * (len(FREE) - 1)
 
 
 def real(text):
     return ''.join(PSEUDO.get(ch, ch) for ch in text)
 
 
-def tier(chars, rows=ROWS, floor=FLOOR):
-    """The scale (one decimal) for an answer of `chars` characters."""
-    if chars <= 0:
-        return 1.0
-    s = int(rows / chars * 10 + 1e-9) / 10.0
-    return round(min(1.0, max(floor, s)), 1)
+def free_at(y):
+    """Free half-width (px) at window row `y`; 0 outside the measured rows."""
+    if y < FREE_FROM or y > BOTTOM:
+        return 0
+    i = (y - FREE_FROM) // FREE_STEP
+    nxt = FREE[i + 1] if i + 1 < len(FREE) else 0
+    return FREE[i] if (y - FREE_FROM) % FREE_STEP == 0 else min(FREE[i], nxt)
+
+
+def has_descent(text):
+    """True if a letter of `text` (real letters) reaches below the baseline."""
+    import unicodedata
+    return any(ch in 'gjpqyQ,;' or '̣' in unicodedata.normalize('NFD', ch) for ch in text)
+
+
+def fits(lines, scale, margin=MARGIN):
+    """True if the lines [(width in advfont units, descends?)] drawn at `scale` stay inside the
+    white of the egg: each line centred, the block centred on Y_CENTER."""
+    p = 115 * scale                                      # one line, in font units
+    top = -len(lines) * p / 2
+    for k, (units, desc) in enumerate(lines):
+        cell = top + k * p
+        y0 = Y_CENTER + (cell + INK_TOP * p) * PX
+        y1 = Y_CENTER + (cell + (BASELINE + (DESCENT if desc else 0.02)) * p) * PX
+        if y0 < TOP or y1 > BOTTOM:
+            return False
+        need = units * scale * PX / 2 + margin
+        for y in range(int(y0), int(y1 + 0.999) + 1):
+            if need > free_at(y):
+                return False
+    return True
+
+
+def best_scale(lines, floor=FLOOR, margin=MARGIN):
+    """The largest scale 1.0, 0.9, ... >= floor at which `lines` fit, or None."""
+    s = 10
+    while s >= int(round(floor * 10)):
+        if fits(lines, s / 10.0, margin):
+            return s / 10.0
+        s -= 1
+    return None
+
+
+def layout(stored, measure, floor=FLOOR, max_lines=MAX_LINES, margin=MARGIN):
+    """(scale, text) for one answer: the stored text (pseudo code points, no tag) with some of its
+    spaces turned into line feeds, and the largest scale at which every line fits. A split that
+    only gains 0.1 over fewer lines is not taken. (None, stored) if nothing fits at `floor`."""
+    import itertools
+    flat = stored.replace('\n', ' ')
+    gaps = [i for i, ch in enumerate(flat)
+            if ch == ' ' and flat[:i].strip() and flat[i + 1:].strip() and flat[i - 1] != ' ']
+    options = []
+    for n in range(0, min(max_lines - 1, len(gaps)) + 1):
+        for cut in itertools.combinations(gaps, n):
+            text = ''.join('\n' if i in cut else ch for i, ch in enumerate(flat))
+            lines = [(measure(ln), has_descent(real(ln))) for ln in text.split('\n')]
+            s = best_scale(lines, floor, margin)
+            if s is not None:
+                options.append((s, n, max(u for u, _d in lines), text))
+    if not options:
+        return None, flat
+    top = max(o[0] for o in options)
+    near = [o for o in options if o[0] >= top - 0.1 - 1e-9]
+    s, _n, _w, text = min(near, key=lambda o: (o[1], -o[0], o[2]))
+    return s, text
+
+
+def font_measure(system_cpk):
+    """A function: stored text (the mod's pseudo code points, no tags) -> width in advfont units.
+    Read from the font the mod installs, so a rebuilt font is measured as it is."""
+    import cpk
+    import ffu
+    c = cpk.CPK(system_cpk)
+    rows = {full: r for _i, full, r in c.files()}
+    if FONT not in rows:
+        raise SystemExit('%s has no %s' % (system_cpk, FONT))
+    font = ffu.FFU(c.read(rows[FONT]))
+
+    def measure(text):
+        units = 0
+        for ch in text:
+            gi = font.index(ch)
+            units += font.raw[font.off_gtab + gi * 8] if gi is not None else UNKNOWN
+        return units
+    return measure
 
 
 def block_at(data, addr):
@@ -86,9 +193,11 @@ def block_at(data, addr):
     return addr + 16, length, full, full.split(b'\x00')[0]
 
 
-def plan_script(data, rows=ROWS, floor=FLOOR, max_chars=MAX_CHARS):
-    """([(payload offset, old payload, new payload, old scale, new scale, text)], skipped) for
-    one script. A payload is the whole block, NUL-padded to its length."""
+def plan_script(data, measure, floor=FLOOR, max_chars=MAX_CHARS, max_lines=MAX_LINES,
+                margin=MARGIN):
+    """([(payload offset, old payload, new payload, old scale, new scale, text, lines)], skipped)
+    for one script. A payload is the whole block, NUL-padded to its length. `measure` gives the
+    width of the stored text (font_measure)."""
     import stcm2l
     scr = stcm2l.Script(data)
     refs = {}                               # block header address -> number of params using it
@@ -125,23 +234,30 @@ def plan_script(data, rows=ROWS, floor=FLOOR, max_chars=MAX_CHARS):
         if len(body) > max_chars:
             skipped.append((ins.off, 'too long for a bubble (%d): %r' % (len(body), body)))
             continue
-        want = tier(len(body), rows, floor)
+        want, text = layout(body_raw.decode('utf-8'), measure, floor, max_lines, margin)
+        if want is None:
+            want = floor
+            skipped.append((ins.off, 'does not fit even at %.1f on %d lines, one line at %.1f: %r'
+                            % (floor, max_lines, floor, body)))
         old = float(m.group(1)) if m else 1.0
-        if abs(want - old) < 1e-9:
+        # no tag at 1.0: that is the engine's own size, and it keeps the block as it was made;
+        # a line feed takes the place of a space, so the length never changes
+        new = (b'' if want == 1.0 else ('#Scale[%.1f]' % want).encode('ascii')) + text.encode('utf-8')
+        if new == raw:
             continue
-        new = ('#Scale[%.1f]' % want).encode('ascii') + body_raw
         if len(new) + 1 > length:
             skipped.append((ins.off, 'no room for the tag (%d bytes, block holds %d): %r'
                             % (len(new), length - 1, body)))
             continue
         old_payload = data[at:at + length]
-        edits.append((at, old_payload, new + b'\x00' * (length - len(new)), old, want, body))
+        edits.append((at, old_payload, new + b'\x00' * (length - len(new)), old, want,
+                      real(text), text.count('\n') + 1))
     return edits, skipped
 
 
-def plan(cpkfile, rows=ROWS, floor=FLOOR, max_chars=MAX_CHARS):
+def plan(cpkfile, measure, floor=FLOOR, max_chars=MAX_CHARS, max_lines=MAX_LINES, margin=MARGIN):
     """(writes, skipped): writes is [(file offset, old payload, new payload, old scale, new scale,
-    text, entry)]."""
+    text, lines, entry)]."""
     writes, skipped = [], []
     for _i, full, r in cpkfile.files():
         if not (full.startswith('SCRIPT/') and full.endswith('.DAT')):
@@ -149,10 +265,10 @@ def plan(cpkfile, rows=ROWS, floor=FLOOR, max_chars=MAX_CHARS):
         if r['FileSize'] != r['ExtractSize']:
             raise SystemExit('%s is stored compressed; this tool only edits plain entries' % full)
         data = cpkfile.read(r)
-        edits, sk = plan_script(data, rows, floor, max_chars)
+        edits, sk = plan_script(data, measure, floor, max_chars, max_lines, margin)
         base = cpkfile.base + r['FileOffset']
-        for off, old_payload, new_payload, old, ns, body in edits:
-            writes.append((base + off, old_payload, new_payload, old, ns, body, full))
+        for off, old_payload, new_payload, old, ns, body, lines in edits:
+            writes.append((base + off, old_payload, new_payload, old, ns, body, lines, full))
         skipped += [(full, off, why) for off, why in sk]
     return writes, skipped
 
@@ -160,28 +276,35 @@ def plan(cpkfile, rows=ROWS, floor=FLOOR, max_chars=MAX_CHARS):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     ap.add_argument('path', help='STORY.cpk')
+    ap.add_argument('--system', help='SYSTEM.cpk with the font (default: next to STORY.cpk)')
     ap.add_argument('--check', action='store_true')
     ap.add_argument('--in-place', action='store_true')
     ap.add_argument('--backup-dir')
-    ap.add_argument('--rows', type=float, default=ROWS, help='rows that fit at scale 1.0 (%s)' % ROWS)
     ap.add_argument('--floor', type=float, default=FLOOR, help='smallest scale (%s)' % FLOOR)
+    ap.add_argument('--max-lines', type=int, default=MAX_LINES, help='(%s)' % MAX_LINES)
+    ap.add_argument('--margin', type=float, default=MARGIN,
+                    help='px kept free next to the pattern (%s)' % MARGIN)
     ap.add_argument('--max-chars', type=int, default=MAX_CHARS)
     a = ap.parse_args(argv)
 
     import cpk
+    system = a.system or os.path.join(os.path.dirname(os.path.abspath(a.path)), 'SYSTEM.cpk')
+    measure = font_measure(system)
     c = cpk.CPK(a.path)
-    writes, skipped = plan(c, a.rows, a.floor, a.max_chars)
+    opts = (a.floor, a.max_chars, a.max_lines, a.margin)
+    writes, skipped = plan(c, measure, *opts)
     seen = {}
-    for _at, _op, _np, old, new, body, _full in writes:
-        seen.setdefault(body, (old, new, 0))
-        o, n, k = seen[body]
-        seen[body] = (o, n, k + 1)
+    for _at, _op, _np, old, new, body, lines, _full in writes:
+        seen.setdefault(body, (old, new, lines, 0))
+        o, n, li, k = seen[body]
+        seen[body] = (o, n, li, k + 1)
     if a.check:
-        for body, (old, new, k) in sorted(seen.items(), key=lambda x: (len(x[0]), x[0])):
-            print('  %2d  %.1f -> %.1f  x%-2d %s' % (len(body), old, new, k, body))
+        for body, (old, new, lines, k) in sorted(seen.items(), key=lambda x: (x[1][2], -x[1][1], x[0])):
+            print('  %d line%s  %.1f -> %.1f  x%-2d %s' % (lines, ' ' if lines == 1 else 's', old, new,
+                                                          k, body.replace('\n', ' / ')))
     for full, off, why in skipped:
-        print('  skipped %s %#x: %s' % (full, off, why))
-    print('%d bubble answers to resize (%d distinct), %d skipped' % (len(writes), len(seen), len(skipped)))
+        print('  note %s %#x: %s' % (full, off, why))
+    print('%d bubble answers to resize (%d distinct), %d notes' % (len(writes), len(seen), len(skipped)))
     if a.check or not writes:
         return 0
     if not a.in_place:
@@ -194,7 +317,7 @@ def main(argv=None):
             print('backup ->', dst)
     size = os.path.getsize(a.path)
     with open(a.path, 'r+b') as fh:
-        for at, old_payload, new_payload, _o, _n, _body, _full in writes:
+        for at, old_payload, new_payload, _o, _n, _body, _lines, _full in writes:
             fh.seek(at)
             if fh.read(len(old_payload)) != old_payload:
                 raise SystemExit('the file changed while this ran; run again')
@@ -202,7 +325,7 @@ def main(argv=None):
             fh.write(new_payload)
     if os.path.getsize(a.path) != size:
         raise SystemExit('size changed?!')
-    w2, _s2 = plan(cpk.CPK(a.path), a.rows, a.floor, a.max_chars)
+    w2, _s2 = plan(cpk.CPK(a.path), measure, *opts)
     if w2:
         raise SystemExit('read-back check failed: %d answers still need a change' % len(w2))
     print('%d answers resized, read back clean' % len(writes))
