@@ -295,7 +295,7 @@ class ApplySheetTest(unittest.TestCase):
                 sheet_row(7, 2, '「はい」', '「Dạ」'),              # second row, other translation
                 sheet_row(8, 7, '四', 'Việt\n')]                   # JP has no trailing break
         writes, rep = applysheet.plan(rows, js, fmap, seen)
-        self.assertEqual(writes['A.tat'], {2: 'Vâng', 3: 'っ！', 7: 'Viるt'})
+        self.assertEqual(writes['A.tat'], {2: 'Vâng', 3: 'っ!', 7: 'Viるt'})
         self.assertEqual(dict((x['r']['row'], x.get('why', x['action'])) for x in rep),
                          {2: 'write', 3: 'write', 4: 'japanese', 5: 'untranslated', 6: 'jp-mismatch',
                           7: 'write', 8: 'write'})
@@ -345,6 +345,24 @@ class ApplySheetTest(unittest.TestCase):
         out, skipped, _ = applysheet.speakers(rows, js, fmap, seen)
         self.assertEqual(dict(out['A.tat']), {2: 'Viるt'})
         self.assertEqual([why for _, why in skipped], ['duplicate'])
+
+    def test_a_line_with_no_word_and_no_row_gets_the_fonts_own_marks(self):
+        self.assertEqual(applysheet.normalize('「Naya！！」\n「Hả...？」'), 'Naya!!\nHả...?')
+        self.assertEqual(applysheet.normalize('#T1(Naya!!）\n#T2（X!!）\n#T0'), '#T1(Naya!!)\n#T2(X!!)\n#T0')
+        names = ['NameMess', '？？？', '「！？」', '「――……！」', '「はい」', '\u3000', '「！」', '${FirstName}', 'Mov', '？']
+        code = b''.join(push(1) + push(i) + push(0) + call(2) for i in (2, 3, 4, 5, 6))
+        code += push(7) + push(2) + push(0) + call(2) + push(9) + push(8) + call(1)
+        raw = make_kuv('A.tat', names, code)
+        with tempfile.TemporaryDirectory() as d:
+            write_pair(os.path.join(d, 'jp'), [raw], [('/_bytecode/A.tatc', 0x20, [0, len(memfs.rz(raw))])])
+            jp = memfs.Archive(*patch.find_pair(os.path.join(d, 'jp')))
+        mod = {'A.tat': list(names)}
+        mod['A.tat'][6] = '!'                      # the mod has its own text already: kept
+        # はい has a word (a sheet row), the blank and the name have nothing to change, ？ is no message
+        self.assertEqual({k: dict(v) for k, v in applysheet.bare_lines(jp, mod, {}).items()},
+                         {'A.tat': {1: '???', 2: '!?', 3: '...!'}})
+        # a string the sheet writes keeps the sheet's text
+        self.assertEqual(dict(applysheet.bare_lines(jp, mod, {'A.tat': {1: 'Ai đó', 2: 'Hả'}})['A.tat']), {3: '...!'})
 
     def test_a_pasted_csv_row_writes_only_its_vi_part(self):
         jp1 = '「……ふふ。ありがとう、皆さん。\r\n　良き一年に！」'
@@ -396,7 +414,7 @@ class ApplySheetTest(unittest.TestCase):
                 said(sheet_row(8, 7, '「え？」', '「Hả?」, Fey, à'))]          # name not in front: left alone
         writes, rep = applysheet.plan(rows, js, {}, set('ùơóôạ'))
         self.assertEqual(writes['A.tat'], {1: 'Dừng lại……!', 2: 'Trời ạ, đã đi được rồi……', 3: '#P(250,300)Vâng',
-                                           4: '（Không thể...）', 5: 'Anh ấy nói.', 6: 'Ừ,Vâng', 7: "Hả?, Fey, à"})
+                                           4: '(Không thể...)', 5: 'Anh ấy nói.', 6: 'Ừ,Vâng', 7: "Hả?, Fey, à"})
         self.assertEqual(dict((x['r']['row'], x['csv'] and x['csv'][1:]) for x in rep),
                          {2: ('Fey', 'name'), 3: ('Thị nữ Tuyết Nguyệt Hoa Vương triều 1', 'name'), 4: ('Kỷ Uyển', 'name'),
                           5: (None, 'comma'), 6: (None, 'comma'), 7: None, 8: None})

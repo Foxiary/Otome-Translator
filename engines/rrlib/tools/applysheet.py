@@ -26,7 +26,7 @@ A cell becomes game text the way the VI builder made it, which reproduces
 sheet's:
 
   1. NFC; 「」『』“” and zero-width spaces dropped, the ideographic space
-     written as a space. " stays: the 02/10 builder wrote it as ' (its font
+     written as a space, ！？（） as !?(). " stays: the 02/10 builder wrote it as ' (its font
      may have had no "), and every font font.py draws has " (2026-11-12);
      the sheet's doubled line breaks (its form of the game's \\r\\n) folded;
      the space a line opens with after its #T / #P / #C tags is dropped (JP
@@ -86,6 +86,10 @@ is (`speakers`). The sheet used to have none of that: a rename in speaker_vi
 ("Nam tử đùa chim" -> "Nam tử tao nhã") stayed in the mod's string until
 2026-11-23, when 29 strings of 20 names caught up.
 
+A line with no word in it (「！？」, the speaker ？？？) has no row at all:
+extractsheet.py leaves it out, nothing in it is to translate. Where the mod
+still has the JP string it is written with the font's own marks, !? (`bare_lines`).
+
 A row not written keeps the mod's string, so a build is never worse than the
 mod. The report says why: jp_text that does not match the game, a cell that
 is still the JP line, a cell with kana left in it other than っ/ッ (the font
@@ -118,6 +122,7 @@ import unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import exetext   # noqa: E402
+import extractsheet   # noqa: E402
 import kuv       # noqa: E402
 import memfs     # noqa: E402
 import overflow  # noqa: E402
@@ -128,7 +133,9 @@ from sheetfix import read_sheet   # noqa: E402
 DROP = dict.fromkeys(map(ord, '「」『』“”​'), None)
 # The 02/10 builder also wrote " as ' (its font may have had no "); every font
 # font.py gen draws has ", so it stays as the translator typed it (2026-11-12).
-SUBST = (('　', ' '),)
+# ！？（） are drawn as JP cells, next to the VI font's own !?(). A ( right after
+# #T1 is text: the game's tag pattern (0x3645a0) reads (...) for #P #R #C only.
+SUBST = (('　', ' '), ('！', '!'), ('？', '?'), ('（', '('), ('）', ')'))
 # っ/ッ stay in VI on purpose (a gasp, 「っ――!!」): the 02/10 patch keeps them in
 # 228 strings and the font draws them. Any other kana sits on a code the font
 # gives to a Vietnamese letter, so it would show as the wrong letter.
@@ -540,7 +547,7 @@ def speakers(rows, jp_strs, fmap, seen, taken=()):
             continue
         if flat_text(text) == flat_text(js[si].translate(DROP)):
             # a name that reads the same in both: JP kana left as it is is untranslated, but
-            # ${FirstName} (the heroine) or ？？？ has nothing to translate
+            # ${FirstName} (the heroine) has nothing to translate (？？？ became ??? above)
             if exetext.japanese_left(tags.HIDDEN.sub('', text)):
                 skipped.append((k, 'untranslated'))
             continue
@@ -552,6 +559,35 @@ def speakers(rows, jp_strs, fmap, seen, taken=()):
         first[k] = text
         out[r['script']][si] = enc
     return out, skipped, unknown
+
+
+PAUSE = re.compile('[…―—]+')
+
+
+def bare_lines(jp, mod_strs, writes):
+    """Lines the sheet has no row for because they hold no word: 「！？」, ？？？.
+
+    -> {script: {index: text}}. The game's messages and speaker names without a
+    letter, kana or kanji that nobody writes and that the mod still has as in JP
+    showed JP brackets and full-width marks between Vietnamese lines (12 strings,
+    user's report, 2026-12-29). They get what a translator types: !?, ..., no 「」."""
+    out = collections.defaultdict(dict)
+    for p in jp.entries:
+        raw = jp.raw(p)
+        nm = kuv.name(raw)
+        if not nm or nm not in mod_strs:
+            continue
+        js = kuv.parse(raw)[1]
+        for fn, args, _ in kuv.calls(raw):
+            if fn not in ('NameMess', 'GuideMess'):
+                continue
+            for i in args:
+                if i in writes.get(nm, ()) or mod_strs[nm][i] != js[i] or extractsheet.has_words(js[i]):
+                    continue
+                text = PAUSE.sub('...', normalize(js[i]))
+                if text.strip() and text != js[i]:
+                    out[nm][i] = text
+    return out
 
 
 def flat_text(t):
@@ -796,6 +832,12 @@ def main():
         if name_unknown:
             print('ten nguoi noi - font chua co: %s' % ', '.join(
                 'U+%04X x%d' % (ord(ch), n) for ch, n in name_unknown.most_common()))
+    bare = bare_lines(jp, mod_strs, writes)
+    for s, w in bare.items():
+        writes[s].update(w)
+    if bare:
+        print('cau chi co dau (「！？」), sheet khong co dong: %d chuoi con nguyen tieng Nhat, da ghi bang dau cua font' % (
+            sum(len(w) for w in bare.values())))
     why = collections.Counter(x['why'] for x in report if x['action'] == 'skip')
     print('ghi %d chuoi vao %d script; bo qua: jp khong khop %d, chua dich %d, con sot chu Nhat %d, '
           'trung cau dich khac %d, trong %d' % (
