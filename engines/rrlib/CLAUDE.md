@@ -537,6 +537,10 @@ narration lines share one screen by design.
 | `#C(TR,0xRRGGBBAA)…#C(TR,prev)` | colour | mostly kept |
 | `#R(reading,…)base` | ruby | dropped on purpose |
 
+The game finds them with a regular expression, `.rodata` 0x3645a0:
+`#((KW|ED|[CWT][0-9]|S[cse])|(P|R|C)\(((.+?)(,.+?)*)\))`. Only P, R and C take
+`(...)`: in `#T1(Naya...)` the bracket is text.
+
 Without `#P` a narration line falls back to the default spot at the bottom,
 and since GuideMess accumulates, the next line follows right under it - "two
 boxes shown as one", which is what the bug report was.
@@ -955,14 +959,22 @@ another translation (first row wins). The sheet has no rows for choices, and
 none for a speaker whose speaker_vi is empty, so a build needs the mod as its
 base, never JP alone.
 
+**Lines without a word** (`「！？」`, `「！」`, the speaker `？？？`) have no row
+either: extractsheet leaves them out. Until 2026-12-29 12 of them stayed JP in
+the mod, brackets and full-width marks (user's report). `bare_lines()` writes
+those the mod still has as in JP with the font's own marks (`!?`, `...`, no
+`「」`), and `normalize` turns every ！？（） of a cell into `!?()` (5 more strings
+with ！？, 579 thoughts that opened with `(` and closed with `）`, a leftover of a
+replace on the sheet).
+
 **Speaker names** are the 1 196 strings a NameMess call pushes as its first
 argument; the row carries it as speaker_jp / speaker_vi / speaker_const_index.
 Until 2026-11-23 applysheet never wrote them: the 02/10 patch's names stayed
 whatever the sheet said (user's screenshot: the strip read "Nam tử đùa chim"
 after the sheet had "Nam tử tao nhã"). `speakers()` now writes each speaker_vi
 (normalized and encoded like a line, one string per script + index, first row
-wins) when speaker_jp is the game's string; `${FirstName}` and ？？？ read the
-same in both and are left. The 4 xlsx of 22-23/11 differed from the mod in 29
+wins) when speaker_jp is the game's string; `${FirstName}` reads the same in
+both and is left, `？？？` becomes `???`. The 4 xlsx of 22-23/11 differed from the mod in 29
 strings of 20 names (Đương chủ -> Gia chủ, Trân Hi Thị -> chợ Trân Hi, Quỳnh ->
 Huỳnh Nhãn, Đệ ngũ Vương phi -> Ngũ Vương phi ...). A speaker string that a
 line also writes keeps the line's text.
