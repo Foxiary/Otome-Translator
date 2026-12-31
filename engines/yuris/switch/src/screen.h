@@ -190,7 +190,7 @@ inline void frame() {
     poll();
 }
 
-struct Box { float x, y, w, h; bool on = true; };
+struct Box { float x, y, w, h; bool on = true, keys = true; };   // keys: the arrow keys come here, not only a finger
 
 struct Nav {   // moves between the buttons of a screen
     vector<Box> b;
@@ -211,7 +211,7 @@ struct Nav {   // moves between the buttons of a screen
         float cx = b[cur].x + b[cur].w / 2, cy = b[cur].y + b[cur].h / 2, best = 1e9;
         int to = -1;
         for (int i = 0; i < (int)b.size(); i++) {
-            if (i == cur || !b[i].on) continue;
+            if (i == cur || !b[i].on || !b[i].keys) continue;
             float dx = b[i].x + b[i].w / 2 - cx, dy = b[i].y + b[i].h / 2 - cy;
             float along = d & K_UP ? -dy : d & K_DOWN ? dy : d & K_LEFT ? -dx : dx;
             float side = d & (K_UP | K_DOWN) ? fabsf(dx) : fabsf(dy);

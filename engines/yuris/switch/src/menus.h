@@ -142,10 +142,11 @@ inline string slots_screen(const std::function<void(const string &)> &save, bool
     auto count = [&] { return page == AUTO ? 2 : 8; };
     Nav n;
     for (int i = 0; i < 8; i++) n.b.push_back({53.f + 460 * (i % 2), 131.f + 99 * (i / 2), 458, 97});
-    for (int i = 0; i < 10; i++) n.b.push_back({411.f + 39 * i, 59, 34, 34});
-    n.b.push_back({306, 59, 92, 34, !save});
-    n.b.push_back({804, 54, 173, 48});
+    for (int i = 0; i < 10; i++) n.b.push_back({411.f + 39 * i, 59, 34, 34, true, false});
+    n.b.push_back({306, 59, 92, 34, !save, false});
+    n.b.push_back({804, 54, 173, 48, true, false});
     const int TAB = 8, BACK = 19;
+    int slot = 0;   // the cursor stays on the slots: L / R turn the pages and B goes back, the rest is for a finger
     auto refresh = [&] {
         for (int i = 0; i < 8; i++) {
             n.b[i].on = i < count();
@@ -156,10 +157,10 @@ inline string slots_screen(const std::function<void(const string &)> &save, bool
     Layer l([&] {
         uipic(save ? "saveload/back_save" : "saveload/back_load", 0, 0);
         for (int i = 0; i < 10; i++)
-            red_pic(ui(fmt("saveload/btn_page%02d_%s", i + 1, page == i ? "on" : "off")), 411.f + 39 * i, 59, n.cur == TAB + i);
+            uipic(fmt("saveload/btn_page%02d_%s", i + 1, page == i ? "on" : "off"), 411.f + 39 * i, 59);
         if (!save) {
             const Box &b = n.b[TAB + AUTO];
-            rect(b.x, b.y, b.w, b.h, n.cur == TAB + AUTO ? SDL_Color{150, 25, 45, 220} : SDL_Color{20, 20, 28, 200});
+            rect(b.x, b.y, b.w, b.h, {20, 20, 28, 200});
             say("Tự động", b.x + b.w / 2, b.y + 7, 16, page == AUTO ? GOLD : WHITE, 1);
         }
         for (int i = 0; i < count(); i++) {
@@ -182,6 +183,8 @@ inline string slots_screen(const std::function<void(const string &)> &save, bool
     for (;;) {
         frame();
         int k = n.step(), to = page;
+        if (n.cur < TAB) slot = n.cur;
+        else if (n.cur != BACK || !in.touching) n.cur = slot;
         if (in.down & (K_L | K_ZL)) to = page ? page - 1 : save ? 9 : AUTO;
         if (in.down & (K_R | K_ZR)) to = page == (save ? 9 : AUTO) ? 0 : page + 1;
         if (k >= TAB && k <= TAB + AUTO) to = k - TAB;
@@ -189,7 +192,8 @@ inline string slots_screen(const std::function<void(const string &)> &save, bool
             page = to;
             if (page != AUTO) sys.page = page;
             refresh();
-            if (n.cur < 8 && !n.b[n.cur].on) n.cur = 0;
+            if (!n.ok(slot)) slot = 0;
+            if (n.cur < TAB) n.cur = slot;
         }
         if (k == BACK || in.down & K_B) return "";
         if (k >= 0 && k < 8) {

@@ -14,6 +14,6 @@ aarch64-none-elf-g++ -specs=$DKP/libnx/switch.specs -g $ARCH -Wl,-Map,"$OUT/main
 python3 "$HERE/plain_cpu.py" "$OUT/main.elf"
 elf2nso "$OUT/main.elf" "$OUT/exefs/main"
 npdmtool "$HERE/npdm.json" "$OUT/exefs/main.npdm"
-nacptool --create "Monochrome Wizard" "Dusk" "1.0.4" "$OUT/control.nacp" --titleid=0512d0c0e0000000
+nacptool --create "Monochrome Wizard" "Dusk" "1.0.5" "$OUT/control.nacp" --titleid=0512d0c0e0000000
 elf2nro "$OUT/main.elf" "$OUT/monochrome-test.nro" --nacp="$OUT/control.nacp"
 ls -la "$OUT" "$OUT/exefs"
