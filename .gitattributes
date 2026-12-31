@@ -1,2 +1,4 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+# bash in WSL cannot run a script with CRLF line ends
+*.sh text eol=lf
