@@ -73,6 +73,66 @@ class SheetTest(unittest.TestCase):
             self.assertEqual(B.read_tsv(p), {'EV000|10': ('00000001', 'Yes.')})
 
 
+class NameCheckTest(unittest.TestCase):
+    """The take with her name plays when the name is the default one, whatever the save calls the default."""
+    CODE = [('SoundRun', '1', 'Stop'),
+            ('Mov', 'GAMEFLAG_IS_DEFAULT_FIRSTNAME', '1'), ('Mov', 'GAMEFLAG_IS_DEFAULT_LASTNAME', '1'),
+            ('Mov', 'GAMEINT_OutputTextAndSoundType', '0'),
+            ('If', 'Endif_check_firstname', '(GAMESTR_HeroineFirstName == SYSTEMSTR_CONST_DefaultHeroineFirstName)'),
+            ('Mov', 'GAMEFLAG_IS_DEFAULT_FIRSTNAME', '0'), ('Add', 'GAMEINT_OutputTextAndSoundType', '1'),
+            ('If', 'Endif_check_lasttname', '(GAMESTR_HeroineLastName == GAMESTR_CONST_DefaultHeroineLastName)'),
+            ('Mov', 'GAMEFLAG_IS_DEFAULT_LASTNAME', '0'), ('Add', 'GAMEINT_OutputTextAndSoundType', '2')]
+    LABELS = {'Endif_check_firstname': 7, 'Endif_check_lasttname': 10}
+
+    def patched(self, code):
+        """code with the changes put in; a call is three pushes of 5 bytes and the call itself, the name pushed last."""
+        strs = sorted({s for c in code for s in c})
+        calls = [(c[0], [(strs.index(c[1]), 19 * n), (strs.index(c[2]), 19 * n + 5)], 19 * n + 15)
+                 for n, c in enumerate(code)]
+        out = [list(c) for c in code]
+        for pos, s in B.name_check(strs, calls, 'Lucia'):
+            out[pos // 19][{0: 1, 5: 2, 10: 0}[pos % 19]] = s
+        return out
+
+    def take(self, code, first, last, saved, const_last):
+        v = {'GAMESTR_HeroineFirstName': first, 'GAMESTR_HeroineLastName': last,
+             'SYSTEMSTR_CONST_DefaultHeroineFirstName': saved[0], 'SYSTEMSTR_CONST_DefaultHeroineLastName': saved[1],
+             'GAMESTR_CONST_DefaultHeroineLastName': const_last}
+        i = 1
+        while i < len(code):
+            f, a, b = code[i]
+            i += 1
+            if f == 'Mov':
+                v[a] = b
+            elif f == 'Add':
+                v[a] = str(int(v[a]) + int(b))
+            else:
+                x, y = b.strip('()').split(' == ')
+                if v[x] == v[y]:
+                    i = self.LABELS[a]
+        return int(v['GAMEINT_OutputTextAndSoundType'])
+
+    def test_default_name_with_every_kind_of_save(self):
+        old, new = ('ルチア', 'ユエン'), ('Lucia', 'Yuen')
+        code = self.patched(self.CODE)
+        self.assertEqual(self.take(self.CODE, *new, saved=old, const_last='Yuen'), 1)      # what went wrong
+        self.assertEqual(self.take(code, *new, saved=old, const_last='Yuen'), 0)
+        self.assertEqual(self.take(code, *new, saved=new, const_last='Yuen'), 0)
+        self.assertEqual(self.take(code, *old, saved=old, const_last='ユエン'), 0)          # a Japanese game carried on
+        self.assertEqual(self.take(code, *old, saved=old, const_last='Yuen'), 0)
+        for saved in (old, new):
+            self.assertEqual(self.take(code, 'Anna', 'Yuen', saved, 'Yuen'), 1)
+            self.assertEqual(self.take(code, 'Lucia', 'Smith', saved, 'Yuen'), 2)
+            self.assertEqual(self.take(code, 'Anna', 'Smith', saved, 'Yuen'), 3)
+
+    def test_another_script_is_refused(self):
+        with self.assertRaises(SystemExit):
+            self.patched(self.CODE[:5])
+
+    def test_the_name_is_in_the_table(self):
+        self.assertEqual(dict((r[0], r[1]) for r in table('main.tsv'))['ルチア'], 'Lucia')
+
+
 class LayoutTest(unittest.TestCase):
     def test_wrap_keeps_every_word_within_the_width(self):
         t = 'one two three four five six seven eight nine ten eleven twelve'

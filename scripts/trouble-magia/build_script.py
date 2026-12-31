@@ -81,6 +81,7 @@ class Sheet(object):
         self.names = t('names.tsv')          # speaker name -> English
         self.choices = t('choices.tsv')
         self.terms = t('terms.tsv')          # dictionary term, no ruby -> English
+        self.first = t('main.tsv').get('ルチア')      # the heroine's default first name
         self.swaps = []                      # replace.tsv: regex, text, needed Japanese
         p = os.path.join(text_dir, 'replace.tsv')
         for l in (open(p, encoding='utf-8-sig') if os.path.isfile(p) else ()):
@@ -176,6 +177,39 @@ def message(en, jp, ruler, width, lines, log, where, page=False):
     return pos + '\r\n'.join(out) + ('\r\n' if tail == '#T0' else '') + tail
 
 
+def name_check(strs, calls, first):
+    """What to change in common.tat so that a player with an older save still hears the default name.
+
+    Lines that say the heroine's name are recorded twice, with and without it, and
+    CHECK_HEROINE_NAME picks the take: with, if her name is the default one. The
+    default it compares with comes out of the system save, so a save the game made
+    before this mod still says ルチア there: "Lucia" then counts as a name of the
+    player's own and nobody ever says it. The check runs at the start of every
+    chapter; here it takes the save's default name and the mod's alike. The two
+    flags it also sets are read nowhere, their calls are used for the second look.
+
+    strs, calls: the script's strings and kuv.push_args. -> [(code position of a push, new string)]"""
+    want = [('Mov', 'GAMEFLAG_IS_DEFAULT_FIRSTNAME', '1'), ('Mov', 'GAMEFLAG_IS_DEFAULT_LASTNAME', '1'),
+            ('Mov', 'GAMEINT_OutputTextAndSoundType', '0'),
+            ('If', 'Endif_check_firstname', '(GAMESTR_HeroineFirstName == SYSTEMSTR_CONST_DefaultHeroineFirstName)'),
+            ('Mov', 'GAMEFLAG_IS_DEFAULT_FIRSTNAME', '0'), ('Add', 'GAMEINT_OutputTextAndSoundType', '1'),
+            ('If', 'Endif_check_lasttname', '(GAMESTR_HeroineLastName == GAMESTR_CONST_DefaultHeroineLastName)'),
+            ('Mov', 'GAMEFLAG_IS_DEFAULT_LASTNAME', '0'), ('Add', 'GAMEINT_OutputTextAndSoundType', '2')]
+    now = {0: ('Mov', 'GAMESTR_Reserved_0', first),
+           4: ('If', 'Endif_check_firstname', '(GAMESTR_HeroineFirstName == GAMESTR_Reserved_0)'),
+           7: ('If', 'Endif_check_lasttname', '(GAMESTR_HeroineLastName == SYSTEMSTR_CONST_DefaultHeroineLastName)')}
+    have = [(f,) + tuple(strs[i] for i, _p in args) for f, args, _o in calls]
+    at = [i for i in range(len(have)) if have[i:i + len(want)] == want]
+    if len(at) != 1:
+        raise SystemExit('common.tat: khong thay CHECK_HEROINE_NAME nhu ban goc')
+    out = []
+    for k, new in now.items():
+        _f, args, end = calls[at[0] + k]
+        # the name of the function is the push right before the call
+        out += [(pos, s) for pos, s, old in zip([end - 5] + [p for _i, p in args], new, want[k]) if s != old]
+    return out
+
+
 def make_edit(jp_arc, sheet, ruler, box, log):
     raws = dict((memfs.script_name(p), jp_arc.raw(p)) for p in jp_arc.entries)
 
@@ -229,6 +263,8 @@ def make_edit(jp_arc, sheet, ruler, box, log):
                 if POS.search(s):
                     width, lines = box.black, 9
                 out[i] = message(en, s, ruler, width, lines, log, rid(i), st == '3')
+        if nm == 'common.tat':
+            return out, name_check(js, kuv.push_args(d), sheet.first)
         return out
     return edit
 
