@@ -324,7 +324,7 @@ inline void glossary_screen() {
 
 // ---------------------------------------------------------------- names
 // The console's keyboard. Its own font has no Vietnamese letters, so it is given no words to show: names_screen() says what to type.
-inline string ask_text(const string &first) {
+inline string ask_text(const string &first, const string &normal) {   // nothing typed: the normal name
 #ifdef __SWITCH__
     SwkbdConfig kb;
     char out[128] = "";
@@ -345,17 +345,20 @@ inline string ask_text(const string &first) {
         if (c == '\t' || c == '\n' || c == '\r' || c == '{' || c == '\\') c = ' ';
     while (r.size() && r.back() == ' ') r.pop_back();
     while (r.size() && r[0] == ' ') r.erase(0, 1);
-    return r.empty() ? first : r;
+    return r.empty() ? normal : r;
 }
 
-// Family name, first name and what everyone calls her; the last one follows the first name until it is changed.
+// Family name, first name and what everyone calls her; the last one follows the first name until it is changed. The game's own
+// names come back with a button, or one at a time when a name is left empty.
 inline void names_screen(string (&name)[3]) {
     static const char *label[3] = {"Họ", "Tên", "Mọi người gọi bạn là"};
     const float X = 262, Y = 176, P = 62, BW = 500, BH = 48;
-    const int START = 3;
+    const int NORMAL = 3, START = 4;
+    const State fresh;
     Nav n;
     for (int i = 0; i < 3; i++) n.b.push_back({X, Y + P * i, BW, BH});
-    n.b.push_back({412, Y + P * 3 + 14, 200, 46});
+    n.b.push_back({X + 30, Y + P * 3 + 14, 200, 46});
+    n.b.push_back({X + 270, Y + P * 3 + 14, 200, 46});
     n.cur = START;
     Layer l([&] {
         rect(0, 0, W, H, {0, 0, 0, 130});
@@ -366,20 +369,24 @@ inline void names_screen(string (&name)[3]) {
             bool on = n.cur == i;
             rect(b.x, b.y, b.w, b.h, on ? SDL_Color{190, 60, 75, 255} : SDL_Color{95, 88, 78, 255});
             rect(b.x + 1, b.y + 1, b.w - 2, b.h - 2, on ? SDL_Color{95, 18, 32, 255} : SDL_Color{26, 26, 34, 255});
-            if (i == START) { say("Bắt đầu", b.x + b.w / 2, b.y + 10, 21, WHITE, 1); continue; }
+            if (i >= NORMAL) { say(i == START ? "Bắt đầu" : "Tên mặc định", b.x + b.w / 2, b.y + 10, 21, WHITE, 1); continue; }
             say(label[i], b.x + 16, b.y + 13, 18, {205, 200, 190, 255});
             say_fit(name[i], b.x + 220, b.y + 11, 21, b.w - 236);
         }
-        say("A: Chọn     Lên / Xuống: Chuyển ô", 512, 432, 15, {200, 200, 208, 255}, 1);
+        say("A: Chọn     Y: Tên mặc định", 512, 432, 15, {200, 200, 208, 255}, 1);
     });
     for (;;) {
         frame();
         int k = n.step();
         if (in.down & K_B) n.cur = START;
+        if (k == NORMAL || in.down & K_Y) {
+            for (int i = 0; i < 3; i++) name[i] = fresh.S[i];
+            continue;
+        }
         if (k == START) return;
         if (k < 0) continue;
         bool same = name[2] == name[1];
-        name[k] = ask_text(name[k]);
+        name[k] = ask_text(name[k], k == 2 ? name[1] : fresh.S[k]);
         if (k == 1 && same) name[2] = name[1];
     }
 }
