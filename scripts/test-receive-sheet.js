@@ -133,10 +133,16 @@ const separated = setSheetPath({workspaces: {}, values: {}}, ['otomate', 'unity'
 assert.equal(separated.patch.otomate.sheetPath, '/otomate.xlsx');
 assert.equal(separated.patch.unity.sheetPath, '');
 
-const python = spawnSync('python3', [path.join(__dirname, 'test_sheet_scan.py')], {encoding: 'utf8'});
+// python3 or python: Windows installs often have only the second.
+let python;
+for (const name of ['python3', 'python']) {
+  python = spawnSync(name, [path.join(__dirname, 'test_sheet_scan.py')], {encoding: 'utf8'});
+  if (!python.error) break;
+}
 if (python.status !== 0) {
   console.error(python.stdout);
   console.error(python.stderr);
+  if (python.error) console.error('test-receive-sheet: no Python found');
   process.exit(python.status || 1);
 }
 
