@@ -562,10 +562,10 @@ struct Game {
             if (!quiet && !fast()) sound.play(Sound::VOICE, voice);
             break;
         case OP_FACE: face = o.s(0); break;
-        case OP_BG: picture(o.s(0), o.n(1), o.s(2)); break;
+        case OP_BG:
         case OP_EV:
             picture(o.s(0), o.n(1), o.s(2));
-            if (!walk) sys.mark("cg:" + o.s(3));
+            if (!walk && !o.s(3).empty()) sys.mark("cg:" + o.s(3));
             break;
         case OP_ST: standing(o); break;
         case OP_SHAKE:

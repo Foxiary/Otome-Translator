@@ -195,8 +195,8 @@ class Assets:
 
 
 class Story:
-    def __init__(self, assets, text, names, st_folders, face_defs, voice_defs, tips):
-        self.a, self.t, self.names = assets, text, names
+    def __init__(self, assets, text, names, st_folders, face_defs, voice_defs, tips, gallery):
+        self.a, self.t, self.names, self.gallery = assets, text, names, gallery
         self.st_folders, self.face_defs, self.voice_defs, self.tips = st_folders, face_defs, voice_defs, tips
         self.ops, self.labels, self.missing, self.unknown = [], set(), {}, {}
         self.z = self.selgo = None
@@ -320,7 +320,7 @@ class Story:
         if name == 'VO':
             self.op('V', self.voice(g(0), where) if g(0) else '')
         elif name in ('BG', 'EV'):
-            seen = g(0) if name == 'EV' else ''
+            seen = g(0) if g(0) in self.gallery else ''   # most gallery pictures are shown with \BG
             self.op(name, self.picture(name.lower(), g(0), where), n(2, 750 if name == 'BG' else 800),
                     self.rule(a[3]) if len(a) > 3 else '', seen)
         elif name in WHO:
@@ -462,7 +462,8 @@ def main():
         assets.add(ypf.Ypf(os.path.join(pac, arc + '.ypf')))
     print('game files: %d' % len(assets.index))
 
-    st = Story(assets, text, names, st_folders, faces, voices, [t for t, _ in tips])
+    st = Story(assets, text, names, st_folders, faces, voices, [t for t, _ in tips],
+               {a[33] for a in P('es.CGMODE.CG.SET')})
     for name, s in sorted(ypf.Ypf(os.path.join(pac, 'scenario.ypf')).texts().items()):
         base = os.path.splitext(os.path.basename(name))[0]
         if base not in ('start', 'scenario_start'):
