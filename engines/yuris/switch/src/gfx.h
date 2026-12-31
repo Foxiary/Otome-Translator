@@ -219,6 +219,42 @@ inline void strip(const string &name, float x, float y, int n, int k, float a = 
     pic(t, x, y, a, &s);
 }
 
+// A page number: red while the cursor is on it.
+inline void red_pic(Tex *t, float x, float y, bool red, const SDL_Rect *src = nullptr) {
+    if (t->t) SDL_SetTextureColorMod(t->t, 255, red ? 70 : 255, red ? 80 : 255);
+    pic(t, x, y, 1, src);
+    if (t->t) SDL_SetTextureColorMod(t->t, 255, 255, 255);
+}
+
+// A red light that rises from the lower edge of the button under the cursor, as on the game's own save slots: many of its
+// buttons have the same picture, or nearly so, whether they are pointed at or not. The light has the shape of the button's
+// picture (the first of n in a strip) and is added to it, so white letters stay white.
+inline void glow(const string &shape, float x, float y, int n = 1) {
+    string key = "glow:" + shape;
+    auto i = texs.find(key);
+    if (i == texs.end()) {
+        Tex t;
+        if (SDL_Surface *s = loader.pic("s/" + shape + ".png")) {
+            t.w = s->w / n, t.h = s->h;
+            for (int v = 0; v < t.h; v++) {
+                uint32_t *row = (uint32_t *)((char *)s->pixels + v * s->pitch);
+                float k = 0.25f + 0.75f * v / t.h;
+                for (int u = 0; u < t.w; u++) row[u] = (uint32_t)((row[u] >> 24) * k) << 24 | 0x960810;
+            }
+            SDL_Rect part = {0, 0, t.w, t.h};
+            if ((t.t = SDL_CreateTexture(R, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, t.w, t.h))) {
+                SDL_UpdateTexture(t.t, &part, s->pixels, s->pitch);
+                SDL_SetTextureBlendMode(t.t, SDL_BLENDMODE_ADD);
+            }
+            tex_bytes += (size_t)t.w * t.h * 4;
+            SDL_FreeSurface(s);
+        }
+        i = texs.emplace(key, t).first;
+    }
+    i->second.used = FRAME;
+    pic(&i->second, x, y);
+}
+
 // ---------------------------------------------------------------- text
 struct Glyph {
     SDL_Rect src = {0, 0, 0, 0};

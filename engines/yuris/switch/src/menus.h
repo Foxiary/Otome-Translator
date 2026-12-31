@@ -11,6 +11,7 @@ inline bool ask(const string &dialog, const string &words = "") {
         else uipic("menu/back", 0, 0), say(words, 512, 199, 31, WHITE, 1);
         uipic(string("confirm/btn_yes_") + STATE3[n.look(0)], 315, 266);
         uipic(string("confirm/btn_no_") + STATE3[n.look(1)], 535, 266);
+        if (n.ok(n.cur)) glow("confirm/btn_yes_off", n.b[n.cur].x, n.b[n.cur].y);
     });
     for (;;) {
         frame();
@@ -75,6 +76,7 @@ inline void settings_screen() {
         rect(b.x, b.y, b.w, b.h, n.cur == RESET ? SDL_Color{150, 25, 45, 200} : SDL_Color{40, 40, 50, 200});
         say("Khôi phục mặc định", b.x + b.w / 2, b.y + 7, 17, WHITE, 1);
         strip("config/btn_back_bt3", 808, 53, 3, n.look(BACK));
+        if (n.cur == BACK) glow("config/btn_back_bt3", 808, 53, 3);
     }, true);
     for (;;) {
         frame();
@@ -154,15 +156,15 @@ inline string slots_screen(const std::function<void(const string &)> &save, bool
     Layer l([&] {
         uipic(save ? "saveload/back_save" : "saveload/back_load", 0, 0);
         for (int i = 0; i < 10; i++)
-            uipic(fmt("saveload/btn_page%02d_%s", i + 1, page == i ? "on" : n.cur == TAB + i ? "over" : "off"), 411.f + 39 * i, 59);
+            red_pic(ui(fmt("saveload/btn_page%02d_%s", i + 1, page == i ? "on" : "off")), 411.f + 39 * i, 59, n.cur == TAB + i);
         if (!save) {
             const Box &b = n.b[TAB + AUTO];
-            rect(b.x, b.y, b.w, b.h, page == AUTO ? SDL_Color{150, 25, 45, 220} : n.cur == TAB + AUTO ? SDL_Color{90, 25, 40, 220} : SDL_Color{20, 20, 28, 200});
-            say("Tự động", b.x + b.w / 2, b.y + 7, 16, WHITE, 1);
+            rect(b.x, b.y, b.w, b.h, n.cur == TAB + AUTO ? SDL_Color{150, 25, 45, 220} : SDL_Color{20, 20, 28, 200});
+            say("Tự động", b.x + b.w / 2, b.y + 7, 16, page == AUTO ? GOLD : WHITE, 1);
         }
         for (int i = 0; i < count(); i++) {
             const Box &b = n.b[i];
-            strip("saveload/btn_plate_back_bt4", b.x, b.y, 4, n.look(i));
+            for (int k = 0; k < 2 && n.cur == i; k++) uipic("saveload/btn_plate_back_over", b.x, b.y);   // twice: it is faint
             string head = page == AUTO ? (i ? "Lưu nhanh" : "Lưu tự động") : fmt("No.%02d", page * 8 + i + 1);
             say(head, b.x + 12, b.y + 9, 16, GOLD);
             if (!s[i].used) { say("Chưa có dữ liệu", b.x + 12, b.y + 40, 16, GREY); continue; }
@@ -173,6 +175,7 @@ inline string slots_screen(const std::function<void(const string &)> &save, bool
             pic(p, b.x + 305, b.y + 8, 1, nullptr, 144, 81);
         }
         uipic(string("saveload/btn_back_") + STATE3[n.look(BACK)], 804, 54);
+        if (n.cur == BACK) glow("saveload/btn_back_off", 804, 54);
         say(save ? "A: Lưu     Y: Xóa     L / R: Đổi trang     B: Quay lại" : "A: Tải     Y: Xóa     L / R: Đổi trang     B: Quay lại",
             512, 541, 15, {200, 200, 208, 255}, 1);
     }, true);
@@ -298,7 +301,8 @@ inline void glossary_screen() {
     Layer l([&] {
         uipic("tips/back", 0, 0);
         for (int i = 0; i < BACK; i++) {
-            uipic(i == cur ? "tips/btn_bar1_on" : n.cur == i ? "tips/btn_bar1_over" : "tips/btn_bar1_off", 45, 127.f + 42 * i);
+            uipic(i == cur ? "tips/btn_bar1_on" : "tips/btn_bar1_off", 45, 127.f + 42 * i);
+            if (n.cur == i) glow("tips/btn_bar1_off", 45, 127.f + 42 * i);
             say_fit(script.tips[have[i]].first, 60, 143.f + 42 * i, 16, 182, i == cur ? GOLD : WHITE);
         }
         if (BACK) {
@@ -310,6 +314,7 @@ inline void glossary_screen() {
             if (most > 0) rect(948, 200 + 200 * pos / most, 4, 120, {200, 170, 110, 220});
         } else say("Chưa có thuật ngữ nào.", 300, 219, 19, GREY);
         uipic(string("tips/btn_back_") + STATE3[n.look(BACK)], 804, 54);
+        if (n.cur == BACK) glow("tips/btn_back_off", 804, 54);
     }, true);
     for (;;) {
         frame();

@@ -51,7 +51,10 @@ static void cg_screen() {
     for (auto &c : script.cgs) have.push_back(open(c));
     Layer l([&] {
         uipic("extra/cgmode/back", 0, 0);
-        for (int i = 0; i < pages; i++) strip(fmt("extra/cgmode/btn_page%02d_bt3", i + 1), 690.f + 39 * i, 59, 3, page == i ? 2 : n.look(PER + i));
+        for (int i = 0; i < pages; i++) {
+            SDL_Rect part = {page == i ? 68 : 0, 0, 34, 34};
+            red_pic(ui(fmt("extra/cgmode/btn_page%02d_bt3", i + 1)), 690.f + 39 * i, 59, n.cur == PER + i, &part);
+        }
         for (int i = 0; i < PER; i++) {
             int k = page * PER + i;
             if (k >= (int)script.cgs.size()) break;
@@ -59,10 +62,15 @@ static void cg_screen() {
             strip("extra/cgmode/btn_plate_back_bt3", b.x, b.y, 3, n.look(i));
             if (have[k].empty()) {
                 rect(b.x + 9, b.y + 8, 185, 103, {12, 12, 16, 200});
-                say("?", b.x + 101, b.y + 42, 28, GREY, 1);
-            } else pic(tex(script.cgs[k].thumb), b.x + 9, b.y + 8, 1, nullptr, 185, 103);
+                if (n.cur == i) pic(ui("saveload/btn_plate_back_over"), b.x + 9, b.y + 8, 1, nullptr, 185, 103);
+                say("?", b.x + 101, b.y + 42, 28, n.cur == i ? WHITE : GREY, 1);
+            } else {   // the others are darker while the cursor is on a picture
+                pic(tex(script.cgs[k].thumb), b.x + 9, b.y + 8, 1, nullptr, 185, 103);
+                if (n.cur < PER && n.cur != i) rect(b.x + 9, b.y + 8, 185, 103, {0, 0, 0, 130});
+            }
         }
         strip("extra/btn_back_bt3", 804, 54, 3, n.look(BACK));
+        if (n.cur == BACK) glow("extra/btn_back_bt3", 804, 54, 3);
     }, true);
     for (;;) {
         frame();
@@ -100,7 +108,8 @@ static void scene_screen() {
         for (int i = 0; i < ROWS && top + i < (int)list.size(); i++) {
             const Script::Scene &s = script.scenes[list[top + i]];
             bool on = sys.has("scene:" + s.label);
-            uipic(string("extra/rpmode/btn_plate_back_") + STATE3[n.look(i)], 392, 151.f + 61 * i);
+            uipic("extra/rpmode/btn_plate_back_off", 392, 151.f + 61 * i);
+            if (n.cur == i) glow("extra/rpmode/btn_plate_back_off", 392, 151.f + 61 * i);
             say_fit(on ? s.title : "???", 416, 167.f + 61 * i, 20, 480, on ? WHITE : GREY);
         }
         if ((int)list.size() > ROWS) {
@@ -108,6 +117,7 @@ static void scene_screen() {
             rect(938, 151 + (366 - h) * top / (list.size() - ROWS), 5, h, {200, 170, 110, 220});
         }
         strip("extra/btn_back_bt3", 804, 54, 3, n.look(BACK));
+        if (n.cur == BACK) glow("extra/btn_back_bt3", 804, 54, 3);
     }, true);
     float drag = 0;
     for (;;) {
@@ -143,6 +153,7 @@ static void ending_screen() {
             say_fit(on ? script.endings[i].second : "???", x + 24, y + 19, 18, 350, on ? WHITE : GREY);
         }
         strip("extra/btn_back_bt3", 804, 54, 3, n.look(0));
+        if (n.cur == 0) glow("extra/btn_back_bt3", 804, 54, 3);
     }, true);
     for (;;) {
         frame();
@@ -160,6 +171,7 @@ static void extra_screen(bool scenes) {
         strip("extra/exmode/btn_cgmode_bt3", 403, 249, 3, n.look(1));
         strip("extra/exmode/btn_endmode_bt3", 635, 249, 3, n.look(2));
         strip("extra/btn_back_bt3", 804, 54, 3, n.look(3));
+        if (n.cur == 3) glow("extra/btn_back_bt3", 804, 54, 3);
     }, true);
     if (scenes) scene_screen();
     for (;;) {
