@@ -631,12 +631,12 @@ struct Game {
                 if (!seek) toast("Thuật ngữ mới: " + script.tips[o.n(0)].first);
             }
             break;
-        case OP_INPUT: {
-            static const char *ask[3] = {"Nhập họ của bạn", "Nhập tên của bạn", "Nhập tên mà mọi người gọi bạn"};
-            int i = std::max(0, std::min(2, o.n(0) - 101));
-            if (!walk) sys.names[i] = st.S[i] = ask_text(ask[i], i == 2 ? st.S[1] : o.s(1));
+        case OP_INPUT:   // three in a row, for each part of her name; one screen asks for all of them
+            if (walk || o.n(0) != 101) break;
+            names_screen(st.S);
+            for (int i = 0; i < 3; i++) sys.names[i] = st.S[i];
+            sys.dirty = true;
             break;
-        }
         case OP_MOVIE: movie(); break;
         case OP_TITLE: throw Go{Go::TITLE, ""};
         case OP_SKIPOFF: skip = false, end_seek(); break;

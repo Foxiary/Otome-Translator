@@ -323,28 +323,63 @@ inline void glossary_screen() {
 }
 
 // ---------------------------------------------------------------- names
-inline string ask_text(const string &what, const string &first) {
+// The console's keyboard. Its own font has no Vietnamese letters, so it is given no words to show: names_screen() says what to type.
+inline string ask_text(const string &first) {
 #ifdef __SWITCH__
     SwkbdConfig kb;
     char out[128] = "";
     string r = first;
     if (R_SUCCEEDED(swkbdCreate(&kb, 0))) {
         swkbdConfigMakePresetDefault(&kb);
-        swkbdConfigSetHeaderText(&kb, what.c_str());
-        swkbdConfigSetSubText(&kb, "Để trống hoặc bấm B để giữ tên mặc định.");
         swkbdConfigSetInitialText(&kb, first.c_str());
         swkbdConfigSetStringLenMax(&kb, 16);
         if (R_SUCCEEDED(swkbdShow(&kb, out, sizeof out))) r = out;
         swkbdClose(&kb);
     }
+    in.held = ~0u;   // the button that closed the keyboard is not for the screen behind it
 #else
     string r = first;
     if (const char *e = getenv("MW_NAME")) r = e;
-    (void)what;
 #endif
     for (auto &c : r)
         if (c == '\t' || c == '\n' || c == '\r' || c == '{' || c == '\\') c = ' ';
     while (r.size() && r.back() == ' ') r.pop_back();
     while (r.size() && r[0] == ' ') r.erase(0, 1);
     return r.empty() ? first : r;
+}
+
+// Family name, first name and what everyone calls her; the last one follows the first name until it is changed.
+inline void names_screen(string (&name)[3]) {
+    static const char *label[3] = {"Họ", "Tên", "Mọi người gọi bạn là"};
+    const float X = 262, Y = 176, P = 62, BW = 500, BH = 48;
+    const int START = 3;
+    Nav n;
+    for (int i = 0; i < 3; i++) n.b.push_back({X, Y + P * i, BW, BH});
+    n.b.push_back({412, Y + P * 3 + 14, 200, 46});
+    n.cur = START;
+    Layer l([&] {
+        rect(0, 0, W, H, {0, 0, 0, 130});
+        rect(212, 92, 600, 376, {8, 8, 14, 200});
+        say("Đặt tên nhân vật", 512, 112, 30, GOLD, 1);
+        for (int i = 0; i <= START; i++) {
+            const Box &b = n.b[i];
+            bool on = n.cur == i;
+            rect(b.x, b.y, b.w, b.h, on ? SDL_Color{190, 60, 75, 255} : SDL_Color{95, 88, 78, 255});
+            rect(b.x + 1, b.y + 1, b.w - 2, b.h - 2, on ? SDL_Color{95, 18, 32, 255} : SDL_Color{26, 26, 34, 255});
+            if (i == START) { say("Bắt đầu", b.x + b.w / 2, b.y + 10, 21, WHITE, 1); continue; }
+            say(label[i], b.x + 16, b.y + 13, 18, {205, 200, 190, 255});
+            say_fit(name[i], b.x + 220, b.y + 11, 21, b.w - 236);
+        }
+        say("A: Chọn     Lên / Xuống: Chuyển ô", 512, 432, 15, {200, 200, 208, 255}, 1);
+    });
+    for (;;) {
+        frame();
+        int k = n.step();
+        if (in.down & K_B) n.cur = START;
+        if (k == START) return;
+        if (k < 0) continue;
+        bool same = name[2] == name[1];
+        name[k] = ask_text(name[k]);
+        if (k == 1 && same) name[2] = name[1];
+    }
 }
