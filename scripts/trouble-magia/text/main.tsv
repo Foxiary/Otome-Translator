@@ -1,0 +1,224 @@
+# Japanese text in the program (exefs/main)	English
+# --- BGM
+リーヴェル魔法学校へ	To Rivel Magic School
+日々は楽しんでこそ	Days Are Meant to Be Enjoyed
+スレイプニルに乗って	Riding a Sleipnir
+エランタキャットのステップ	Steps of the Elanta Cat
+ホークナ鳥が運ぶカプリチオ	Capriccio Borne by a Hawkna Bird
+月の時間	Time of the Moon
+晴れの日は青空ピクニック	Blue-Sky Picnic on a Sunny Day
+回流の散策	A Winding Stroll
+西風は追い風	The West Wind at Our Backs
+零度の領域	Realm of Absolute Zero
+気焔なゼスト	Blazing Zest
+ロイヤル・ルメナ	Royal Lumena
+光陰刻む時計盤	Clock Face Carving Time
+アカデミックヒストリー	Academic History
+淡い芽生え	A Faint Budding
+恋人花の密は甘く	Sweet Is the Lover's Flower
+平静カンファレンス	Calm Conference
+惑いのグリモワール	Grimoire of Doubt
+遥か遠い神話	A Myth from Long Ago
+花舞うカーニバル	Carnival of Dancing Petals
+サイジアフラワーの涙	Tears of the Cycia Flower
+追憶のペイン	Pain of Remembrance
+幾夜を耐えるつぼみ	A Bud Enduring Many Nights
+策略はヴェネムナのように	A Scheme Like Venemuna
+不可避な戦い	The Inevitable Battle
+立ち向かうべき敵	The Enemy We Must Face
+諦めない勇気	Courage to Never Give Up
+奇跡を起こす魔法	Magic That Works Miracles
+(無音声ファイル)	(no voice)
+ダミー	Dummy
+# --- chapters
+春、リーヴェル魔法学校へ	Spring, to Rivel Magic School
+ロゲイニングでハプニング	A Mishap at Rogaining
+大荒れの魔法歌劇	A Stormy Magic Opera
+ドキドキの中間試験	Heart-Pounding Midterms
+雨の日と魔法研鑽会	Rainy Days and the Magia Athlon
+建国祭のパーティー	The Founding Festival Party
+夏休みの別荘	Summer at the Villa
+心残りな帰国	A Reluctant Return Home
+Ｃａｒｅｔａｋｅｒ	Caretaker
+過保護なポエマー	The Overprotective Poet
+イザヤの秘密	Isaiah's Secret
+告白	Confession
+赤い手を繋いで	Holding Red-Stained Hands
+解放のカティルナ	Liberation Katilna
+雪の上の足跡	Footprints in the Snow
+血と泥とあたたかい手	Blood, Mud and Warm Hands
+これはこれでワンダフル	Wonderful in Its Own Way
+酔いが醒めたら	When You've Sobered Up
+Ｌｏｓｔ　ｏｎｅ	Lost One
+共鳴	Resonance
+期待するのは嫌なんだ	I Hate Getting My Hopes Up
+夢の破壊	Shattered Dreams
+サナギの冬	Winter of the Chrysalis
+貝継ぎの音色	The Sound of Shell Mending
+長い長い冬眠	A Long, Long Hibernation
+羽化と解けない魔法	Emergence and Unbroken Magic
+殻の中の幸せ	Happiness Inside the Shell
+君がくれたもの	What You Gave Me
+Ｈｅｒｏ	Hero
+強さの証明	Proof of Strength
+呪いを斬る剣	The Sword That Cuts Curses
+蒼い心たちの揺らぎ	Wavering Blue Hearts
+リカルドの膝の上で	On Ricardo's Lap
+魔法剣技大会	Magic Sword Tournament
+あたたかな雫	Warm Drops
+比翼の剣	Conjoined Swords
+剣の中の世界	The World Inside the Sword
+王都騎士団への入団	Joining the Royal Capital Knights
+Ｃｌｏｗｎ	Clown
+メアリーゼとの勝負	The Contest with Mayalise
+光の舞踏会	Ball of Light
+襲撃	The Attack
+星降る夜の秘密	Secret of a Starry Night
+精霊の祝福	Blessing of the Spirit
+偽りの檻	Cage of Lies
+手の中のきらめき	The Sparkle in My Hand
+届かないもの	Out of Reach
+星に願いを	Wish upon a Star
+Ｅｎａｂｌｅｒ	Enabler
+死に向かう魔法使い	Mage Heading Toward Death
+夕映えの追憶	Memories in the Sunset
+今ここにいる理由	The Reason I'm Here Now
+本当の気持ち	True Feelings
+しがらみのない世界	A World Without Ties
+やっぱり、君は	You Really Are...
+おとぎ話のおわり	The End of the Fairy Tale
+医者の不養生	Physician, Heal Thyself
+# --- routes and names (full names come from names.tsv)
+共通	Common
+クライン	Klein
+クロッツ	Klotz
+サンテ	Sante
+エルディール	Eldiel
+カルド	Caldo
+イザヤ	Isaiah
+ラルス	Lars
+リカルド	Ricardo
+アレクセイ	Alexei
+シオン	Sion
+グレース	Grace
+アニス	Anise
+ロシェット	Rochette
+メアリーゼ	Mayalise
+ジルナドーレ	Jilunadore
+ランベルト	Lamberto
+ガルディ	Gardi
+ヴェイン	Vein
+ブルローク	Bruloque
+コルトン	Colton
+ネイディス	Naydis
+エルギラ	Ellegira
+ファルコニア	Falconia
+アシュリー	Ashley
+ルクレル	Roucoulelle
+イリーナ	Ilina
+リンフォード	Linford
+ケイリー	Cailey
+ブライアス	Brieth
+ジェラルド	Gerald
+オリヴァー	Oliver
+ハミルトン	Hamilton
+ルチア	Lucia
+ユエン	Yuen
+{名}	{First name}
+{姓}	{Last name}
+%ls・%ls	%ls %ls
+？？？？？？	??????
+？？？？？？？？？？？？？？？？？？？？？？？？？	??????????
+# --- system messages
+クリア済みデータ	Cleared data
+クイックロードしました	Quick load complete.
+クイックセーブデータが読み込めませんでした\nデータが壊れています	The quick save data could not be loaded.\nThe data is corrupted.
+システムデータが破損しています｡	The system data is corrupted.
+システムデータの作成が完了しました｡	The system data has been created.
+システムデータが保存できませんでした｡	The system data could not be saved.
+システムデータの読み込み中に\nエラーが発生しました｡\n\nシステムデータを読めませんでした｡	An error occurred while loading\nthe system data.\n\nThe system data could not be read.
+シーンバックしましたデータが読み込めませんでした｡\nデータが壊れています｡	The scene could not be loaded.\nThe data is corrupted.
+プレイデータが読み込めませんでした｡\nデータが壊れています｡	The save data could not be loaded.\nThe data is corrupted.
+プレイデータが削除できません｡\nデータ削除中にエラーが発生しました｡	The save data could not be deleted.\nAn error occurred while deleting it.
+このデータに上書きします	Overwrite this data
+プレイデータがありません｡	There is no save data.
+このデータをロードします	Load this data
+セーブしました｡	Saved.
+システム設定を初期化します	Reset the system settings
+サウンド設定を初期化します	Reset the sound settings
+キャラクターボイス設定を初期化します	Reset the character voice settings
+システムデータをセーブしています｡\nゲームを終了したり､\n本体の電源を切ったりしないでください｡	Saving the system data.\nPlease do not close the game\nor turn off the console.
+ボタン設定を初期化します	Reset the button settings
+タイトルへ戻ります	Return to the title screen
+\n保存していないデータは破棄されます｡	\nAny unsaved data will be lost.
+シーン再生を終了します	Stop replaying this scene
+解放されていません｡	This has not been unlocked yet.
+｡\nよろしいですか？	.\nIs that all right?
+このシーンから開始します	Start from this scene
+このイベントを再生しますか？	Replay this event?
+この場面へ巻き戻します	Go back to this scene
+「%ls」\n前回と同じ名前でよろしいですか？	"%ls"\nUse the same name as last time?
+デフォルト名に戻します｡	Return to the default name.
+使用できない文字が削除されました｡	Characters that cannot be used\nwere removed.
+使用できない文字が含まれています｡	The name contains characters\nthat cannot be used.
+「%ls」\nこの名前でよろしいですか？	"%ls"\nIs this name all right?
+名前を入力してください｡	Please enter a name.
+未読箇所、もしくはユーザーの操作が必要な画面まで\nジャンプします	Jump to the next unread text or the next screen\nthat needs your input
+現在この機能は使用できません｡	This feature cannot be used right now.
+クイックセーブします	Quick save
+クイックロードをします	Quick load
+クイックロードできるデータがありません｡	There is no quick save data to load.
+巻き戻し	Rewind
+クイックロード	Quick Load
+クイックセーブ	Quick Save
+選択肢ジャンプ	Jump to Choice
+画面設定を初期化しますか？	Reset the screen settings?
+設定の変更を保存しますか？	Save the changes to the settings?
+このエピソードを開始しますか？	Start this episode?
+ルート	 Route
+新しいプレイデータ	New save data
+破損データ	Corrupted data
+プレイデータを削除しますか？	Delete this save data?
+プレイデータを削除しました｡	The save data has been deleted.
+プレイデータ削除にエラーが発生しました｡	An error occurred while deleting\nthe save data.
+フリック設定を初期化します	Reset the flick settings
+システムデータを作成しています｡	Creating the system data.
+システムデータを初期化しています｡	Resetting the system data.
+設定を反映させずに戻ります	Go back without applying the settings
+名前入力	Name Entry
+データをセーブします	Save your progress
+データをロードします	Load your progress
+ステータスを確認します	Check the status
+任意の章からゲームを始めることができます	Start the game from any chapter
+用語を確認します	Look up terms
+ゲーム環境の設定変更をします	Change the game settings
+タイトル画面へ戻ります	Return to the title screen
+システムデータをロードしています｡	Loading the system data.
+体験版のシステムデータが存在します｡\n引き継いでよろしいですか？	System data from the demo was found.\nCarry it over?
+システムデータが見つかりませんでした｡	No system data was found.
+ロード中です｡	Loading.
+ロードしました｡	Loaded.
+セーブします	Save
+セーブ中です｡	Saving.
+シーンを移動します｡\nバックログは消えてしまいますが\nよろしいですか？	You will move to another scene.\nThe backlog will be erased.\nIs that all right?
+#C(TR,0xff37f2ff)好感度#C(TR,prev)の高いキャラクターを設定しますか？	Choose which character has high #C(TR,0xff37f2ff)affection#C(TR,prev)?
+#C(TR,0xff37f2ff)好感度#C(TR,prev)を高く設定するキャラクターを\n選択してください｡	Select the character whose #C(TR,0xff37f2ff)affection#C(TR,prev)\nshould be high.
+設定を反映し、このシーンに移動します｡\nバックログは消えてしまいますが､\nよろしいですか？	Apply the settings and move to this scene.\nThe backlog will be erased.\nIs that all right?
+設定を反映し、このシーンから開始します	Apply the settings and start from this scene
+#C(TR,0xff37f2ff)好感度#C(TR,prev)はどちらを設定しますか？	Which #C(TR,0xff37f2ff)affection#C(TR,prev) level should be used?
+#C(TR,0xff37f2ff)好感度#C(TR,prev)の設定を反映し､\nこのシーンから開始します	Apply the #C(TR,0xff37f2ff)affection#C(TR,prev) settings\nand start from this scene
+\nSPECIALから選択できるPRIVATEの\n各キャラクターページから読むことができます｡	\nYou can read it from each character's page\nin PRIVATE, under SPECIAL.
+後日談SS「酔いが醒めたら」が解放されました｡	The after story "When You've Sobered Up"\nhas been unlocked.
+後日談SS「君がくれたもの」が解放されました｡	The after story "What You Gave Me"\nhas been unlocked.
+後日談SS「王都騎士団への入団」が解放されました｡	The after story "Joining the Royal Capital Knights"\nhas been unlocked.
+後日談SS「星に願いを」が解放されました｡	The after story "Wish upon a Star"\nhas been unlocked.
+後日談SS「医者の不養生」が解放されました｡	The after story "Physician, Heal Thyself"\nhas been unlocked.
+イザヤルートが解放されました｡	Isaiah's route has been unlocked.
+シオンルートが解放されました｡	Sion's route has been unlocked.
+AFTERWORDを終了します	Close the AFTERWORD
+※一部の記号、特殊文字は使用できません	* Some symbols and special characters cannot be used
+NORMAL END「%ls」	NORMAL END "%ls"
+HAPPY END「%ls」	 HAPPY END "%ls"
+MERRY BAD END「%ls」	 MERRY BAD END "%ls"
+BAD END「%ls」	 BAD END "%ls"
+システムボイス設定を初期化します	Reset the system voice settings

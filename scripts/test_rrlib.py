@@ -133,6 +133,35 @@ class RsonTest(unittest.TestCase):
         except (ValueError, KeyError, UnicodeDecodeError, struct.error, IndexError):
             pass                                    # or it does not parse at all
 
+    def test_byte_array_round_trips(self):
+        root = rson.Map([(rson.Str('path'), rson.Map([(rson.Str('/a.tatc'), rson.Arr(0x40, [0, 90]))], (3,), 0))], (7,), 0)
+        data = rson.write(root)
+        self.assertEqual(rson.write(rson.parse(data)), data)
+        self.assertEqual(tuple(rson.entries(rson.parse(data))['/a.tatc'].vals), (0, 90))
+
+
+class RelrTest(unittest.TestCase):
+    def image(self, words):
+        """MOD0 at 0x10, .dynamic at 0x20, the DT_RELR table at 0x80."""
+        img = bytearray(0x400)
+        struct.pack_into('<I', img, 4, 0x10)
+        struct.pack_into('<4si', img, 0x10, b'MOD0', 0x10)
+        struct.pack_into('<6q', img, 0x20, 0x24, 0x80, 0x23, 8 * len(words), 0, 0)
+        struct.pack_into('<%dQ' % len(words), img, 0x80, *words)
+        return img
+
+    def test_address_then_bitmap(self):
+        # one address, then bits 1 and 3 of a bitmap: the words 1 and 3 places after it
+        self.assertEqual(exetext.relr_places(self.image([0x200, 1 | 1 << 1 | 1 << 3])), [0x200, 0x208, 0x218])
+
+    def test_second_bitmap_goes_on_63_words_later(self):
+        self.assertEqual(exetext.relr_places(self.image([0x200, 1, 1 | 1 << 1])), [0x200, 0x208 + 63 * 8])
+
+    def test_program_without_the_table(self):
+        img = self.image([])
+        struct.pack_into('<q', img, 0x20, 0)
+        self.assertEqual(exetext.relr_places(img), [])
+
 
 class ExeHookTest(unittest.TestCase):
     def test_finds_redirect(self):

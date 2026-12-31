@@ -26,7 +26,7 @@ import argparse
 import struct
 import sys
 
-ETYPE = {0x20: 'I', 0x30: 'H'}          # array element type -> struct code
+ETYPE = {0x20: 'I', 0x30: 'H', 0x40: 'B'}          # array element type -> struct code
 
 
 class Map(object):

@@ -357,6 +357,28 @@ def rela_refs(img, lo, hi):
     return out
 
 
+def relr_places(img):
+    """Every place the DT_RELR table relocates (packed RELATIVE relocations:
+    the pointer itself sits in the data, there is no entry with an addend)."""
+    tags = dynamic(img)
+    out = []
+    if 0x24 not in tags:
+        return out
+    p, end, at = tags[0x24], tags[0x24] + tags.get(0x23, 0), 0
+    while p < end:
+        e = struct.unpack_from('<Q', img, p)[0]
+        p += 8
+        if not e & 1:
+            out.append(e)
+            at = e + 8
+        else:
+            for i in range(63):
+                if e >> (i + 1) & 1:
+                    out.append(at + 8 * i)
+            at += 63 * 8
+    return out
+
+
 def text_char(c):
     return c in (9, 10, 13) or 0x20 <= c <= 0x7e or 0xa0 <= c <= 0xd7ff or 0xe000 <= c <= 0xfffd
 
@@ -382,6 +404,8 @@ def read_text(img, a, hi=None):
 
 def resolve(img, kind, at):
     """Where a reference points now."""
+    if kind == 'ptr':
+        return struct.unpack_from('<Q', img, at)[0]
     if kind == 'rela':
         return struct.unpack_from('<q', img, at + 16)[0]
     w = u32(img, at)
@@ -422,6 +446,10 @@ class Exe(object):
         bad = set(self.ambiguous)
         for t, rs in rela_refs(img, lo, hi).items():
             refs.setdefault(t, []).extend(rs)
+        for at in relr_places(img):
+            t = struct.unpack_from('<Q', img, at)[0]
+            if lo <= t < hi:
+                refs.setdefault(t, []).append(('ptr', at))
         self.refs, self.strings, self.keys = {}, {}, {}
         # String literals live in .rodata. Text-looking bytes in .data are a
         # struct: the glossary table (0x5557d0) starts with the u32 'あ', a 0,
@@ -497,14 +525,16 @@ def rela_entry(exe, a, place):
     return found[0]
 
 
-def build(exe, writes, extras=(), placed=None):
+def build(exe, writes, extras=(), placed=None, words=()):
     """writes: {address of a Japanese string: text, already in the font's
     codes} -> (new main, {address: where its translation went}).
 
     extras: [(address, place, text)] - one pointer of string `address`, the
     relocation at `place`, gets a string of its own instead of the
     translation the others get (a shared title broken for the save slot).
-    placed, if given, is filled with {index in extras: where its text went}."""
+    placed, if given, is filled with {index in extras: where its text went}.
+    words: [(place, value)] - plain 32-bit values of .data to change as well
+    (the headings of the glossary); the undo table keeps the old ones."""
     img = bytearray(exe.img)
     start = align(exe.data_moff + exe.data_size + exe.bss)
     items = dict(writes)
@@ -512,10 +542,10 @@ def build(exe, writes, extras=(), placed=None):
     for i, (a, place, text) in enumerate(extras):
         items[-(i + 1)] = text
         over[rela_entry(exe, a, place)] = -(i + 1)
-    code = sorted(a for a in writes if any(k != 'rela' for k, _ in exe.refs[a]))
+    code = sorted(a for a in writes if any(k not in ('rela', 'ptr') for k, _ in exe.refs[a]))
     plain = sorted(a for a in items if a not in code)
     npatch = sum(2 * len(exe.refs[a]) for a in writes)        # room for a qword beside each addend
-    head = 32 + 24 * npatch + 16 * len(writes)
+    head = 32 + 24 * (npatch + len(words)) + 16 * len(writes)
     size = lambda a: 4 * (len(items[a]) + 1)
     where, gaps = {}, []
     page = align(start + head)
@@ -547,7 +577,10 @@ def build(exe, writes, extras=(), placed=None):
             if (kind, at) in done:
                 raise ValueError('0x%x duoc tro boi ca 0x%x lan 0x%x' % (at, done[(kind, at)], a))
             done[(kind, at)] = a
-            if kind == 'rela':
+            if kind == 'ptr':
+                patches.append((3, at, struct.unpack_from('<Q', img, at)[0]))
+                struct.pack_into('<Q', img, at, new)
+            elif kind == 'rela':
                 target = where[over[at]] if at in over else new       # one pointer may have a string of its own
                 old = struct.unpack_from('<Q', img, at + 16)[0]
                 patches.append((2, at + 16, old))
@@ -560,6 +593,9 @@ def build(exe, writes, extras=(), placed=None):
                 old = u32(img, at)
                 patches.append((1, at, old))
                 struct.pack_into('<I', img, at, adrp(at, new, old & 31))
+    for at, v in words:
+        patches.append((1, at, u32(img, at)))
+        struct.pack_into('<I', img, at, v)
     struct.pack_into('<8s5I', img, start, MAGIC, VERSION, len(patches), exe.data_size, exe.bss, len(writes))
     p = start + 32
     for kind, off, old in patches:

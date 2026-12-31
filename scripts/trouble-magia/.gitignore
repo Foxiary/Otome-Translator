@@ -1,0 +1,10 @@
+# made by build.py
+work/
+mod/
+text/terms.tsv
+__pycache__/
+# only in the package for translators: the workbook holds the game's Japanese script
+*.xlsx
+ui_en/
+pics_en/
+lib/

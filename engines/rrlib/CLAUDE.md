@@ -39,7 +39,7 @@ changed one is recompressed with zlib 9. The game does not care which.
 ```
 'RSON'  u32 file size  u32 root offset  u32 1
 0xe8  map    count, 1 byte, 2*count u16 offsets (values, then keys), count u16 hashes
-0xc8  array  count, element type (0x20 = u32, 0x30 = u16), elements
+0xc8  array  count, element type (0x20 = u32, 0x30 = u16, 0x40 = u8), elements
 0x88  string byte length, UTF-16LE, 00 00
 0x41  int 1      0x21  true      0x48 xx  int8
 ```
@@ -1039,3 +1039,19 @@ are not a translation:
 - In game: EV00_0001_01 with restored #P, and the u32-widened memfs, load and
   play. The off-screen untagging and the three widened scenes were not yet
   re-checked in game when this was written.
+
+## Second game on this engine: Trouble Magia (01000BB01CB8A000)
+
+Same `script.memfs` / `.membody`, KUV strings, `ssdata` and UTF-32 text in
+`exefs/main`. Its tool is `scripts/trouble-magia/` and uses these modules.
+What it needed that Matsurika did not:
+
+- RSON arrays of type 0x40 are u8 (`trm_*` ssdata indexes).
+- `main` has a DT_RELR table (dynamic tags 0x23 size, 0x24 address) besides
+  .rela.dyn: packed relative relocations with no addend, the pointer sits in
+  the data. `exetext.relr_places` lists them; such a reference is of kind
+  `ptr` and `build` writes the new address straight into .data.
+- `exetext.build(words=...)` also changes plain u32 values of .data (the kana
+  headings of the glossary, which pick the tab of an entry); undone like the rest.
+- The first nine scripts (the whole opening) are the u16 entries there. A tool
+  that searched the index for u32 pairs left them behind: the game froze.

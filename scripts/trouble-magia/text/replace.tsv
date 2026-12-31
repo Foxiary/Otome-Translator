@@ -1,0 +1,146 @@
+# regex in the workbook's English	put this instead	only when the Japanese has this (optional)
+\bGerard\b	Gerald
+\bVayne\b	Vein
+\bDominique\b	Dominic
+\bLieta\b	Rieta
+\bArti\b	Artie
+\bMora\b	Morra	モーラ
+\bAgaradio\b	Agaladio
+\bLeavel\b	Rivel
+\bAlek\b	Alex
+([Mm])agic ([Bb])east	\1agical \2east
+([Mm])agical ([Tt])ool	\1agic \2ool
+\bCure ([Ss])hell	Curi \1hell
+\bMagic Research (?:Society|Meeting|Meet|Seminar|Event|Tournament)\b|\bMagic Study Club\b	Magia Athlon	魔法研鑽会
+\b[Kk]intsugi\b	Shell Mending	貝継ぎ
+\bLiberat(?:ion|ing) Kati(?:luna|rna|lna)\b	Liberation Katilna
+\bC[ua]na Rabbits?\b	Kunei Rabbits
+\b[Aa]rts? [Aa]ppreciation (?:Festival|Society|[Ee]vent)\b	Art Appreciation Event
+\b[Kk]night-baronet\b	Knight Baron
+\bSphinier\b	Sphinial
+\bAzria\b	Azuria
+\b([Tt])eleportation (?:[Mm]agic(?:al)? )?[Cc]ircle	\1eleportation circle
+\bVirose\b	Villose
+\bFlame Kettle\b	Flame Cattle
+\bPost-[Bb]ird	Post Bird
+\bCarrier Bird	Post Bird
+\bmessenger bird	Post Bird	運ぶ鳥
+\bLight Cup\b	Cup of Light
+\b[Cc]halice\b	Cup of Light	光杯
+\bLight Ball\b	Ball of Light
+\bMagic (Knight|History|Tool)s? ([Cc]ourse|department)\b	Magic \1 Department
+\bMagic(?:al)? Biology ([Cc]ourse|department)\b	Magical Biology Department
+\bDepartment of Magic (Medicine|Pharmacy)\b	Magic \1 Department
+\b(?:[Hh]yper-[Mm]agic|[Mm]agic(?:al)? (?:[Oo]verload|power)|[Mm]ana overload) [Ss]yndrome\b	Magical Overload Syndrome	魔力過多症
+\b[Mm]agic (?:degradation|depletion|Depletion) [Dd]isease\b	Magic Decline Disease
+\b[Mm]agic (?:intoxication|sickness)\b	mana sickness	魔力酔い
+\bcurie clam\b	Curi shell
+\bCure-[Ss]hell	Curi Shell
+\bLutol light bug	Lutlu Lightbug
+\bLukribird\b	Lukri Bird
+\bLake Trum\b	Lake Tulum
+\bMerido region\b	Meridona region
+\bPair swords\b	Conjoined Swords
+\bPhoto Creator\b	Photo Machine
+\banimal shed\b	stable
+\bRivel Magic Academy\b	Rivel Magic School
+\blitchi\b	lychee
+\bLaysh ice cream\b	lychee ice cream
+\b[Pp]rince Gerard\b	Prince Gerald
+\bRie?ver Magic (?:School|Academy)\b	Rivel Magic School
+\bgreat magic power\b	great land of magic	魔法大国
+(?:the )?((?:"|#C\([^)]*\))+)(?:Guaranteed Guide to|Sure-?fire (?:Guide to|Guidebook for)) Making Friends Like Magic	\1How to Make Friends Like Magic
+the "Carefree Days of Elder Morin	"Carefree Days of Elder Morin
+(?:The )?Carefree Days of Elder Morin and [Hh]is Wife	The Morins' Carefree Days
+Rich Magic User,? (?:and )?Poor Magic User	Rich Mage, Poor Mage
+seconds ?—\]\.?	seconds.]
+(?<=[\w}])\.\.\., 	... 
+First,\.\.\.$	First...
+^(#T\d)?\(Ugh\.\.\.\. 	(Ugh... 
+^\.\.\.\. So 	...So 
+ , \$\{FirstName\} isn	 ${FirstName} isn
+National Founding Festival	Founding Festival
+\b(?:Rievel|Lievel|Livel|Liever|Leiver|Leveille)\b	Rivel
+\bMagic Academy\b	Magic School
+\bDibatt\b	Dibat
+\bGrishia\b	Grisia
+\bDrevant\b	Drevan
+\bKash\b	Cash
+\bFrey Cat	Freya Cat
+\bFreyacat	Freya Cat
+\bHeadmistress\b	Principal
+# one name for one thing, as in the dictionary
+\bbeast god\b	Beast God
+\bGod of Beasts\b|\bgod of beasts\b	Beast God
+\bfirst-years\b	first course students	第一課程
+\bfirst-year course\b	first course	第一課程
+\bfirst-year\b	first course	第一課程
+\bsecond-year\b	second course	第二課程
+\baffinity attribute\b	aptitude attribute	適性属性
+\ban affinity\b	an aptitude	適性属性
+\baffinity\b	aptitude	適性属性
+"magic overload"|"Excessive Magic Power"	"Magical Overload Syndrome"	魔力過多症
+\bmana overload\b	Magical Overload Syndrome	魔力過多症
+\bchief royal magic physician\b	Chief Royal Magic Physician
+\bmagic elements\b	mana	魔素
+\bmagic item	magic tool	魔法具
+\bMagic Item	Magic Tool	魔法具
+\bMagic Sword Technique Tournament\b	Magic Sword Tournament
+\bEvent Glory Award\b	Competition Glory Award
+\ba strangely shaped birthmark\b	an oddly shaped birthmark
+\bSilver Leaf (?=[Tt]ree|[Ff]orest)	Silver-leaf 
+\bSilver-Leaf\b	Silver-leaf
+\bsilver leaf (?=tree)	silver-leaf 
+\bresonant partner\b	resonator	共鳴者
+\b[Cc]onsecutive deaths of\b	serial deaths of
+\b([Ss])killed [Mm]agicians\b	\1killed mages	熟練魔法使い
+\bMagia Stone	magic stone
+\bmagic physical education\b|\bmagic gym\b	Magic P.E.
+\bLight Dance Party\b	Ball of Light
+\bCreature Protection Association\b	Creature Protection Society
+\bStarry Night Radiance Parfait\b	Starry Night Glow Parfait
+\bDormi butterfl|\bdormi ?butterfl	Dormibutterfl
+\bmagical warmer\b|\bmagic hand warmer\b	magic warmer
+\bmagical knight	magic knight
+\bmagical incense\b	magic incense
+\bSpecial Exchange Student Program\b	Special Exchange Program
+\bpuppetry spell	puppet magic spell
+\bpuppet spell	puppet magic spell
+\bmagic doctors\b	magic physicians
+\b[Ll]ight [Ss]pirit\b	Spirit of Light	光の精霊
+\bmagic-nullifying constitution\b	magic-resistant constitution	魔抗体質
+\bSilver-leaf forest\b	Silver-leaf Forest
+\bMagia Study Group\b	Magia Athlon	魔法研鑽会
+\bdormitory matron\b	dorm mother	寮母
+\ban accountant\b	a treasurer	会計
+\ba paper on bio-magic\b	a paper on magical biology	魔法生物学
+\bbio-magic\b	magical creatures	魔法生物
+# the goddess's attendant god had eight names
+\ba (?:[Ff]amiliar|[Ss]ubordinate) [Gg]od\b	an attendant god	眷属
+\bA (?:[Ff]amiliar|[Ss]ubordinate) [Gg]od\b	An attendant god	眷属
+\b(?:[Ff]amiliar|[Ss]ubordinate|[Rr]etinue) [Gg]od	attendant god	眷属
+\bKin-god\b	Attendant god	眷属
+\bkin-god\b	attendant god	眷属
+\ba subordinate\b	an attendant god	眷属
+\bher subordinate\b	her attendant god	眷属
+\bA familiar\b	An attendant god	眷属
+\bher Familiar\b	her Attendant God	眷属
+\bfamiliar, Ford,	attendant god, Ford,	眷属
+\bfamiliar\b	attendant god	眷属
+\bthe retainer\b	the attendant god	眷属
+\b([Tt])he Ford attendant god\b	\1he attendant god Ford	眷属
+"big brother Isaiah	"Big Brother Isaiah
+\bbig brother Isaiah\b	Big Brother Isaiah
+(?i)\bpoison(?:ous)?(?:-using)? (?:delinquent )?(?:young )?lady\b	Poisonous Delinquent Lady	毒薬不良令嬢
+\bCompetitive Glory Award\b	Competition Glory Award	
+\bExcessive Magical Overload\b	Magical Overload	
+\b[Ww]izard ([Hh])eading ([Tt])oward ([Dd])eath	mage \1eading \2oward \3eath	死に向かう
+\bSword that Cuts Curses\b	Curse-Cutting Sword	
+\ba earth-attribute\b	an earth-attribute
+\bIt's a "Artificial	It's an "Artificial
+\bthe Rivel Magic School(?! Student Council)	Rivel Magic School
+\b(the|wonderful|\w+'s) demonic resistance\b	\1 magic-resistant constitution	魔抗体質
+\bdemonic resistance\b	the magic-resistant constitution	魔抗体質
+\bLight Cup of Light\b	Cup of Light	
+\b[Ll]ight [Ss]pirit\b	Spirit of Light	光精霊
+\bMagic Resistance\b	the magic-resistant constitution	魔抗体質
