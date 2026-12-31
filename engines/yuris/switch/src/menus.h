@@ -1,0 +1,350 @@
+// Screens that open on top of the title or the story: questions, settings, save/load, history, glossary.
+#pragma once
+#include "screen.h"
+
+// ---------------------------------------------------------------- questions
+inline bool ask(const string &dialog, const string &words = "") {
+    Nav n;
+    n.b = {{315, 266, 173, 48}, {535, 266, 173, 48}};
+    Layer l([&] {
+        if (dialog.size()) uipic("confirm/dialog_" + dialog, 0, 0);
+        else uipic("menu/back", 0, 0), say(words, 512, 199, 31, WHITE, 1);
+        uipic(string("confirm/btn_yes_") + STATE3[n.look(0)], 315, 266);
+        uipic(string("confirm/btn_no_") + STATE3[n.look(1)], 535, 266);
+    });
+    for (;;) {
+        frame();
+        int k = n.step();
+        if (k >= 0) return k == 0;
+        if (in.down & K_B) return false;
+    }
+}
+
+// The picture of a menu page with its empty panel, under the heading of another page.
+inline void page_back(const string &heading) {
+    Tex *h = ui(heading), *p = ui("extra/cgmode/back");
+    SDL_Rect top = {0, 0, W, 116}, rest = {0, 116, W, H - 116};
+    pic(h, 0, 0, 1, &top);
+    pic(p, 0, 116, 1, &rest);
+}
+
+// ---------------------------------------------------------------- settings
+inline void settings_screen() {
+    Settings &c = sys.cfg;
+    struct Row { const char *label; int *v; int lo, hi; float x, y; };   // hi 1 = on/off
+    const float L = 82, RX = 548, Y0 = 176, P = 41;
+    const vector<Row> rows = {
+        {"Tốc độ chữ", &c.text_speed, 1, 10, L, Y0},
+        {"Tốc độ Auto", &c.auto_speed, 1, 10, L, Y0 + P},
+        {"Skip cả đoạn chưa đọc", &c.skip_unread, 0, 1, L, Y0 + P * 2},
+        {"Auto chờ giọng nói đọc xong", &c.auto_voice, 0, 1, L, Y0 + P * 3},
+        {"Sang câu mới thì dừng giọng nói", &c.cut_voice, 0, 1, L, Y0 + P * 4},
+        {"Đổi màu văn bản đã đọc", &c.read_colour, 0, 1, L, Y0 + P * 5},
+        {"Âm lượng tổng", &c.master, 0, 10, RX, Y0},
+        {"Âm lượng BGM", &c.music, 0, 10, RX, Y0 + P},
+        {"Âm lượng hiệu ứng", &c.effect, 0, 10, RX, Y0 + P * 2},
+        {"Âm thanh môi trường", &c.ambient, 0, 10, RX, Y0 + P * 3},
+        {"Âm lượng giọng nói", &c.voice, 0, 10, RX, Y0 + P * 4},
+    };
+    const float CX = 226, GW = 178, KW = 41;   // control's place in a row, gauge and knob width
+    Nav n;
+    for (auto &r : rows) n.b.push_back({r.x - 8, r.y - 6, 420, P - 4});
+    n.b.push_back({RX, Y0 + P * 5 + 12, 230, 36});   // defaults
+    n.b.push_back({808, 53, 173, 48});               // back
+    const int RESET = (int)rows.size(), BACK = RESET + 1;
+    Layer l([&] {
+        page_back("config/back_sound");
+        say("Văn bản", L, 142, 21, GOLD);
+        say("Âm thanh", RX, 142, 21, GOLD);
+        for (int i = 0; i < (int)rows.size(); i++) {
+            const Row &r = rows[i];
+            if (n.cur == i) rect(r.x - 8, r.y - 6, 420, P - 4, {200, 40, 60, 60});
+            say(r.label, r.x, r.y + 1, 17);
+            if (r.hi == 1) {
+                strip("config/sound/btn_on_bt3", r.x + 270, r.y - 1, 3, *r.v ? 2 : 0);
+                strip("config/sound/btn_off_bt3", r.x + 335, r.y - 1, 3, *r.v ? 0 : 2);
+            } else {
+                rect(r.x + CX, r.y + 10, GW, 6, {8, 8, 10, 255});
+                rect(r.x + CX + 1, r.y + 11, (GW - KW / 2) * (*r.v - r.lo) / (r.hi - r.lo), 4, {150, 30, 45, 255});
+                say(std::to_string(*r.v), r.x + CX - 10, r.y + 1, 17, GOLD, 2);
+                strip("config/sound/btn_slider_bt3", r.x + CX + (GW - KW) * (*r.v - r.lo) / (r.hi - r.lo), r.y + 5, 3,
+                      n.cur == i ? 1 : 0);
+            }
+        }
+        const Box &b = n.b[RESET];
+        rect(b.x, b.y, b.w, b.h, n.cur == RESET ? SDL_Color{150, 25, 45, 200} : SDL_Color{40, 40, 50, 200});
+        say("Khôi phục mặc định", b.x + b.w / 2, b.y + 7, 17, WHITE, 1);
+        strip("config/btn_back_bt3", 808, 53, 3, n.look(BACK));
+    }, true);
+    for (;;) {
+        frame();
+        if (n.cur < RESET) {
+            const Row &r = rows[n.cur];
+            int v = *r.v;
+            if (in.rep & K_LEFT) v--;
+            if (in.rep & K_RIGHT) v++;
+            if (r.hi == 1) {
+                if (v != *r.v) v = v > *r.v ? 0 : 1;   // the switch reads "on, off" from left to right
+            } else if (in.touching && n.under(in.px, in.py) == n.cur && in.px > r.x + CX - 10)
+                v = r.lo + (int)roundf(clampf((in.px - r.x - CX - KW / 2) / (GW - KW), 0, 1) * (r.hi - r.lo));
+            if (in.rep & (K_LEFT | K_RIGHT)) in.rep &= ~(K_LEFT | K_RIGHT);
+            *r.v = std::max(r.lo, std::min(r.hi, v));
+        }
+        int k = n.step();
+        if (k >= 0 && k < RESET && rows[k].hi == 1) *rows[k].v ^= 1;
+        if (k == RESET && ask("cfginit")) c = Settings();
+        sound.master = c.master / 10.f, sound.music = c.music / 10.f, sound.effect = c.effect / 10.f;
+        sound.ambient = c.ambient / 10.f, sound.voice = c.voice / 10.f;
+        sound.volumes();
+        if (k == BACK || in.down & K_B) break;
+    }
+    sys.save();
+}
+
+// ---------------------------------------------------------------- save files
+struct Slot { bool used = false; string time, who, text; };
+
+inline string slot_file(const string &id) { return SAVE + "save_" + id; }
+
+inline Slot read_slot(const string &id) {
+    Slot s;
+    if (FILE *f = fopen((slot_file(id) + ".txt").c_str(), "rb")) {
+        char b[4096];
+        for (int i = 0; i < 2 && fgets(b, sizeof b, f); i++) {
+            vector<string> a = split(b, '\t');
+            for (auto &x : a)
+                while (x.size() && (x.back() == '\n' || x.back() == '\r')) x.pop_back();
+            if (a[0] == "time" && a.size() > 1) s.used = true, s.time = a[1];
+            if (a[0] == "text" && a.size() > 2) s.who = a[1], s.text = a[2];
+        }
+        fclose(f);
+    }
+    return s;
+}
+
+inline void write_slot(const string &id, const State &st, const string &who, const string &words, SDL_Surface *thumb) {
+    time_t t = time(nullptr);
+    char d[64];
+    strftime(d, sizeof d, "%d/%m/%Y  %H:%M", localtime(&t));
+    write_file(slot_file(id) + ".txt", string("time\t") + d + "\ntext\t" + who + "\t" + words + "\n" + st.pack(true));
+    if (thumb) SDL_SaveBMP(thumb, (slot_file(id) + ".bmp").c_str());
+    drop_tex(slot_file(id) + ".bmp");
+}
+
+// Returns the slot that was picked, or "" when the player went back. `save` calls the function for each slot written.
+inline string slots_screen(const std::function<void(const string &)> &save, bool ask_first) {
+    const int AUTO = 10;   // page of the automatic and the quick save (load screen only)
+    int page = sys.page;
+    vector<Slot> s(8);
+    auto id = [&](int i) { return page == AUTO ? string(i == 0 ? "auto" : "quick") : fmt("%03d", page * 8 + i); };
+    auto count = [&] { return page == AUTO ? 2 : 8; };
+    Nav n;
+    for (int i = 0; i < 8; i++) n.b.push_back({53.f + 460 * (i % 2), 131.f + 99 * (i / 2), 458, 97});
+    for (int i = 0; i < 10; i++) n.b.push_back({411.f + 39 * i, 59, 34, 34});
+    n.b.push_back({306, 59, 92, 34, !save});
+    n.b.push_back({804, 54, 173, 48});
+    const int TAB = 8, BACK = 19;
+    auto refresh = [&] {
+        for (int i = 0; i < 8; i++) {
+            n.b[i].on = i < count();
+            s[i] = i < count() ? read_slot(id(i)) : Slot();
+        }
+    };
+    refresh();
+    Layer l([&] {
+        uipic(save ? "saveload/back_save" : "saveload/back_load", 0, 0);
+        for (int i = 0; i < 10; i++)
+            uipic(fmt("saveload/btn_page%02d_%s", i + 1, page == i ? "on" : n.cur == TAB + i ? "over" : "off"), 411.f + 39 * i, 59);
+        if (!save) {
+            const Box &b = n.b[TAB + AUTO];
+            rect(b.x, b.y, b.w, b.h, page == AUTO ? SDL_Color{150, 25, 45, 220} : n.cur == TAB + AUTO ? SDL_Color{90, 25, 40, 220} : SDL_Color{20, 20, 28, 200});
+            say("Tự động", b.x + b.w / 2, b.y + 7, 16, WHITE, 1);
+        }
+        for (int i = 0; i < count(); i++) {
+            const Box &b = n.b[i];
+            strip("saveload/btn_plate_back_bt4", b.x, b.y, 4, n.look(i));
+            string head = page == AUTO ? (i ? "Lưu nhanh" : "Lưu tự động") : fmt("No.%02d", page * 8 + i + 1);
+            say(head, b.x + 12, b.y + 9, 16, GOLD);
+            if (!s[i].used) { say("Chưa có dữ liệu", b.x + 12, b.y + 40, 16, GREY); continue; }
+            say(s[i].time, b.x + 292, b.y + 10, 14, {205, 205, 212, 255}, 2);
+            Laid t = lay((s[i].who.empty() ? "" : s[i].who + ": ") + s[i].text, 15, 280, 20);
+            put(t, b.x + 12, b.y + 33, WHITE, 1.3f, 1, [&](int k) { return t.g[k].y < 59 ? 1.f : 0.f; });
+            Tex *p = tex(slot_file(id(i)) + ".bmp");
+            pic(p, b.x + 305, b.y + 8, 1, nullptr, 144, 81);
+        }
+        uipic(string("saveload/btn_back_") + STATE3[n.look(BACK)], 804, 54);
+        say(save ? "A: Lưu     Y: Xóa     L / R: Đổi trang     B: Quay lại" : "A: Tải     Y: Xóa     L / R: Đổi trang     B: Quay lại",
+            512, 541, 15, {200, 200, 208, 255}, 1);
+    }, true);
+    for (;;) {
+        frame();
+        int k = n.step(), to = page;
+        if (in.down & (K_L | K_ZL)) to = page ? page - 1 : save ? 9 : AUTO;
+        if (in.down & (K_R | K_ZR)) to = page == (save ? 9 : AUTO) ? 0 : page + 1;
+        if (k >= TAB && k <= TAB + AUTO) to = k - TAB;
+        if (to != page) {
+            page = to;
+            if (page != AUTO) sys.page = page;
+            refresh();
+            if (n.cur < 8 && !n.b[n.cur].on) n.cur = 0;
+        }
+        if (k == BACK || in.down & K_B) return "";
+        if (k >= 0 && k < 8) {
+            if (save) {
+                if (s[k].used && !ask("", "Ghi đè lên dữ liệu này?")) continue;
+                save(id(k));
+                refresh();
+            } else if (s[k].used && (!ask_first || ask("", "Tải dữ liệu này?")))
+                return id(k);
+        }
+        if (in.down & K_Y && n.cur < 8 && s[n.cur].used && ask("savedelete")) {
+            remove((slot_file(id(n.cur)) + ".txt").c_str());
+            remove((slot_file(id(n.cur)) + ".bmp").c_str());
+            drop_tex(slot_file(id(n.cur)) + ".bmp");
+            refresh();
+        }
+    }
+}
+
+// ---------------------------------------------------------------- history
+inline void history_screen(const std::deque<LogLine> &log) {
+    const float X = 78, TOP = 138, HGT = 386, TW = 860;
+    struct Entry { Laid name, text; float y, h; };
+    vector<Entry> e;
+    float total = 0;
+    for (auto &l : log) {
+        Entry x;
+        x.name = lay(l.who, 19), x.text = lay(l.text, 20, TW, 27);
+        x.y = total, x.h = (l.who.empty() ? 0 : 27) + x.text.h + 16;
+        total += x.h;
+        e.push_back(x);
+    }
+    float most = std::max(0.f, total - HGT), pos = most;
+    int cur = (int)e.size() - 1;
+    bool drag = false;
+    Nav n;
+    n.b = {{804, 54, 173, 48}};
+    n.cur = -1;
+    Layer l([&] {
+        uipic("backlog/back", 0, 0);
+        if (most > 0) {
+            float h = std::max(24.f, HGT * HGT / total);
+            rect(990, TOP + (HGT - h) * pos / most, 5, h, {200, 170, 110, 220});
+        }
+        {
+            Clip c(50, TOP - 4, 936, HGT + 8);
+            for (int i = 0; i < (int)e.size(); i++) {
+                float y = TOP + e[i].y - pos;
+                if (y > TOP + HGT || y + e[i].h < TOP) continue;
+                if (i == cur) rect(58, y - 5, 922, e[i].h - 4, {200, 40, 60, 46});
+                if (!log[i].voice.empty()) {   // a voice that can be heard again
+                    bool now = i == cur && sound.playing(Sound::VOICE);
+                    for (int b = 0; b < 3; b++) {
+                        float hh = now ? 6 + 6 * fabsf(sinf(NOW / 140 + b)) : 5 + 3 * b;
+                        rect(62 + b * 4, y + 12 - hh / 2 + 2, 2, hh, {226, 200, 130, 255});
+                    }
+                }
+                if (!log[i].who.empty()) put(e[i].name, X, y, GOLD);
+                put(e[i].text, X, y + (log[i].who.empty() ? 0 : 27));
+            }
+        }
+        uipic(string("backlog/btn_back_") + (n.cur == 0 ? "over" : "off"), 804, 54);
+        say("A: Nghe lại giọng     L / R: Lật trang     B: Quay lại", 512, 541, 15, {200, 200, 208, 255}, 1);
+    }, true);
+    auto see = [&] {   // scrolls until the marked line is on screen
+        if (cur < 0) return;
+        if (e[cur].y < pos) pos = e[cur].y;
+        if (e[cur].y + e[cur].h > pos + HGT) pos = e[cur].y + e[cur].h - HGT;
+    };
+    for (;;) {
+        frame();
+        if (in.press) n.cur = n.under(in.px, in.py), drag = n.cur < 0;
+        if (in.touching && drag) pos -= in.dragy;
+        pos -= in.scroll;
+        if (in.rep & K_UP && cur > 0) cur--, see();
+        if (in.rep & K_DOWN) {
+            if (cur + 1 < (int)e.size()) cur++, see();
+            else if (in.down & K_DOWN) return;
+        }
+        if (in.down & (K_L | K_ZL | K_LEFT) || in.down & (K_R | K_ZR | K_RIGHT)) {
+            pos = clampf(pos + (in.down & (K_L | K_ZL | K_LEFT) ? -1 : 1) * (HGT - 40), 0, most);
+            for (cur = 0; cur + 1 < (int)e.size() && e[cur].y < pos;) cur++;
+        }
+        pos = clampf(pos, 0, most);
+        bool hear = in.down & K_A;
+        if (in.tap) {
+            if (n.under(in.px, in.py) == 0) return;
+            for (int i = 0; i < (int)e.size(); i++) {
+                float y = in.py - TOP + pos;
+                if (in.py > TOP && in.py < TOP + HGT && y >= e[i].y && y < e[i].y + e[i].h) cur = i, hear = true;
+            }
+        }
+        if (hear && cur >= 0 && !log[cur].voice.empty()) sound.play(Sound::VOICE, log[cur].voice);
+        if (in.down & (K_B | K_X | K_PLUS)) return;
+    }
+}
+
+// ---------------------------------------------------------------- glossary
+inline void glossary_screen() {
+    vector<int> have;
+    for (int i = 0; i < (int)script.tips.size(); i++)
+        if (sys.has("tip:" + std::to_string(i))) have.push_back(i);
+    Nav n;
+    for (int i = 0; i < (int)have.size(); i++) n.b.push_back({45, 131.f + 42 * i, 210, 42});
+    n.b.push_back({804, 54, 173, 48});
+    const int BACK = (int)have.size();
+    int cur = 0;
+    float pos = 0, most = 0;
+    Layer l([&] {
+        uipic("tips/back", 0, 0);
+        for (int i = 0; i < BACK; i++) {
+            uipic(i == cur ? "tips/btn_bar1_on" : n.cur == i ? "tips/btn_bar1_over" : "tips/btn_bar1_off", 45, 127.f + 42 * i);
+            say_fit(script.tips[have[i]].first, 60, 143.f + 42 * i, 16, 182, i == cur ? GOLD : WHITE);
+        }
+        if (BACK) {
+            say_fit(script.tips[have[cur]].first, 295, 150, 28, 640, GOLD);
+            Laid t = lay(script.tips[have[cur]].second, 19, 636, 29);
+            most = std::max(0.f, t.h - 320);
+            Clip c(280, 196, 700, 326);
+            put(t, 300, 200 - pos);
+            if (most > 0) rect(948, 200 + 200 * pos / most, 4, 120, {200, 170, 110, 220});
+        } else say("Chưa có thuật ngữ nào.", 300, 219, 19, GREY);
+        uipic(string("tips/btn_back_") + STATE3[n.look(BACK)], 804, 54);
+    }, true);
+    for (;;) {
+        frame();
+        int was = cur, k = n.step();
+        if (k == BACK || in.down & K_B) return;
+        if (n.cur < BACK && n.cur >= 0) cur = n.cur;
+        if (cur != was) pos = 0;
+        if (in.touching && in.px > 280) pos -= in.dragy;
+        pos = clampf(pos - in.scroll, 0, most);
+    }
+}
+
+// ---------------------------------------------------------------- names
+inline string ask_text(const string &what, const string &first) {
+#ifdef __SWITCH__
+    SwkbdConfig kb;
+    char out[128] = "";
+    string r = first;
+    if (R_SUCCEEDED(swkbdCreate(&kb, 0))) {
+        swkbdConfigMakePresetDefault(&kb);
+        swkbdConfigSetHeaderText(&kb, what.c_str());
+        swkbdConfigSetSubText(&kb, "Để trống hoặc bấm B để giữ tên mặc định.");
+        swkbdConfigSetInitialText(&kb, first.c_str());
+        swkbdConfigSetStringLenMax(&kb, 16);
+        if (R_SUCCEEDED(swkbdShow(&kb, out, sizeof out))) r = out;
+        swkbdClose(&kb);
+    }
+#else
+    string r = first;
+    if (const char *e = getenv("MW_NAME")) r = e;
+    (void)what;
+#endif
+    for (auto &c : r)
+        if (c == '\t' || c == '\n' || c == '\r' || c == '{' || c == '\\') c = ' ';
+    while (r.size() && r.back() == ' ') r.pop_back();
+    while (r.size() && r[0] == ' ') r.erase(0, 1);
+    return r.empty() ? first : r;
+}
