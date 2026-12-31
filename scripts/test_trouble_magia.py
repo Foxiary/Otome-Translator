@@ -55,6 +55,16 @@ class SheetTest(unittest.TestCase):
             self.assertEqual(sheet.line('EV000|10', '「はい」'), 'Yes.')
             self.assertNotEqual(sheet.line('EV000|10', '「いいえ」'), 'Yes.')
 
+    def test_swaps_of_the_real_tables(self):
+        jp = '「ヤドリドレースっていうのをやるの？」'
+        rows = {'E|1': (B.mark(jp), 'This... Yadori Lace thing?'),
+                'E|2': (B.mark('「レース」'), 'A lace handkerchief. Lace.'),
+                'E|3': (B.mark('彼は言った。'), 'He looked at me and said:.')}
+        sheet = B.Sheet(rows, M.TEXT)
+        self.assertEqual(sheet.line('E|1', jp), 'This... Yadori Race thing?')
+        self.assertEqual(sheet.line('E|2', '「レース」'), 'A lace handkerchief. Lace.')
+        self.assertEqual(sheet.line('E|3', '彼は言った。'), 'He looked at me and said:')
+
     def test_read_tsv(self):
         with tempfile.TemporaryDirectory() as d:
             p = os.path.join(d, 's.tsv')

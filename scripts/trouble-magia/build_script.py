@@ -210,7 +210,7 @@ def make_edit(jp_arc, sheet, ruler, box, log):
             if r in ('name', 'choice', 'term'):
                 m = re.match(r'(【CH?\d+】)?(.*)$', s, re.S)
                 table = {'name': sheet.names, 'choice': sheet.choices, 'term': sheet.terms}[r]
-                en = table.get(m.group(2))
+                en = table.get(m.group(2).rstrip('\r\n'))       # one button ends with a stray CR
                 if en is None and r == 'choice' and sheet.rows.get(rid(i), ('', ''))[1]:
                     en = tidy(sheet.rows[rid(i)][1])
                     if en.endswith('.') and not en.endswith('...'):
