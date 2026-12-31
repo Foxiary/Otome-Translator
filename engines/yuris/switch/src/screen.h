@@ -60,7 +60,7 @@ inline void poll() {
     }
 #ifdef CAN_TEST
     if (test.on) {
-        // wait N | key A | hold ZR N | tap X Y | shot FILE | goto LABEL [DISTANCE] | say TEXT | real 0/1 (clock) | quit
+        // wait N | key A | hold ZR N | tap X Y | touch X Y (one frame, for a drag) | shot FILE | goto LABEL [DISTANCE] | say TEXT | real 0/1 (clock) | quit
         if (test.hold_for > 0) raw |= test.hold, test.hold_for--;
         else if (test.wait > 0) test.wait--;
         else if (test.at >= test.lines.size()) throw Go{Go::QUIT, ""};
@@ -71,6 +71,7 @@ inline void poll() {
             else if (f[0] == "key") raw = key_named(f[1]), test.wait = 1;
             else if (f[0] == "hold") test.hold = raw = key_named(f[1]), test.hold_for = atoi(f[2].c_str());
             else if (f[0] == "tap") touch = true, x = atof(f[1].c_str()), y = atof(f[2].c_str()), test.wait = 1;
+            else if (f[0] == "touch") touch = true, x = atof(f[1].c_str()), y = atof(f[2].c_str());
             else if (f[0] == "shot") test.shot = f[1];
             else if (f[0] == "goto") throw Go{f[2].empty() ? Go::START : Go::LOAD, f[2].empty() ? f[1] : "=pc\t" + f[1] + "\t" + f[2] + "\n"};
             else if (f[0] == "say") printf("%s %s\n", f[1].c_str(), f[2].c_str());

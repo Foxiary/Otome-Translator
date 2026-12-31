@@ -282,9 +282,10 @@ static int walk_story(int runs) {
 static int check_texts() {
     std::map<int, int> lines;
     std::map<uint32_t, int> none;
-    int cut = 0;
+    int cut = 0, high = 0;
     for (auto &o : script.ops) {
         if (o.code == OP_T) {
+            if (lay(game.expand(o.s(1)), 23, 759, 29).lines > 3) high++;   // as in history_screen()
             game.set_words(o.s(0), o.s(1));
             lines[(int)(game.laid.size * 10) * 100 + game.laid.lines]++;
             if (game.laid.lines > 5) cut++;
@@ -295,7 +296,7 @@ static int check_texts() {
                     if (c != '\n' && !FT_Get_Char_Index(text.face[0], c) && !FT_Get_Char_Index(text.face[1], c)) none[c]++;
     }
     for (auto &l : lines) printf("size %.1f, %d lines: %d texts\n", l.first / 100 / 10., l.first % 100, l.second);
-    printf("too long: %d\nletters without a glyph:", cut);
+    printf("too long: %d\nmore than 3 lines in the history: %d\nletters without a glyph:", cut, high);
     for (auto &c : none) printf(" U+%04X x%d", c.first, c.second);
     printf("\n");
     return 0;

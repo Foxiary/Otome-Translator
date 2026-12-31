@@ -143,7 +143,7 @@ inline string slots_screen(const std::function<void(const string &)> &save, bool
     Nav n;
     for (int i = 0; i < 8; i++) n.b.push_back({53.f + 460 * (i % 2), 131.f + 99 * (i / 2), 458, 97});
     for (int i = 0; i < 10; i++) n.b.push_back({411.f + 39 * i, 59, 34, 34, true, false});
-    n.b.push_back({306, 59, 92, 34, !save, false});
+    n.b.push_back({372, 59, 34, 34, !save, false});
     n.b.push_back({804, 54, 173, 48, true, false});
     const int TAB = 8, BACK = 19;
     int slot = 0;   // the cursor stays on the slots: L / R turn the pages and B goes back, the rest is for a finger
@@ -158,11 +158,7 @@ inline string slots_screen(const std::function<void(const string &)> &save, bool
         uipic(save ? "saveload/back_save" : "saveload/back_load", 0, 0);
         for (int i = 0; i < 10; i++)
             uipic(fmt("saveload/btn_page%02d_%s", i + 1, page == i ? "on" : "off"), 411.f + 39 * i, 59);
-        if (!save) {
-            const Box &b = n.b[TAB + AUTO];
-            rect(b.x, b.y, b.w, b.h, {20, 20, 28, 200});
-            say("Tự động", b.x + b.w / 2, b.y + 7, 16, page == AUTO ? GOLD : WHITE, 1);
-        }
+        if (!save) uipic(page == AUTO ? "saveload/btn_pagea_on" : "saveload/btn_pagea_off", 372, 59);   // convert.py draws it
         for (int i = 0; i < count(); i++) {
             const Box &b = n.b[i];
             for (int k = 0; k < 2 && n.cur == i; k++) uipic("saveload/btn_plate_back_over", b.x, b.y);   // twice: it is faint
@@ -215,44 +211,45 @@ inline string slots_screen(const std::function<void(const string &)> &save, bool
 
 // ---------------------------------------------------------------- history
 inline void history_screen(const std::deque<LogLine> &log) {
-    const float X = 78, TOP = 138, HGT = 386, TW = 860;
+    // The game's sizes (its script "バックログ定義"): letters of 23, rows of 29. Every entry has room for a name and three rows, so
+    // that three entries fill a page.
+    const float X = 92, TOP = 135, ROW = 29, STEP = ROW * 4 + 12, HGT = STEP * 3, TW = 759;
     struct Entry { Laid name, text; float y, h; };
     vector<Entry> e;
     float total = 0;
     for (auto &l : log) {
         Entry x;
-        x.name = lay(l.who, 19), x.text = lay(l.text, 20, TW, 27);
-        x.y = total, x.h = (l.who.empty() ? 0 : 27) + x.text.h + 16;
+        x.name = lay(l.who, 23), x.text = lay(l.text, 23, TW, ROW);
+        x.y = total, x.h = std::max(STEP, (l.who.empty() ? 0 : ROW) + x.text.h + 12);
         total += x.h;
         e.push_back(x);
     }
     float most = std::max(0.f, total - HGT), pos = most;
     int cur = (int)e.size() - 1;
-    bool drag = false;
+    bool drag = false, loose = false;   // loose: a finger or the wheel left the page between two entries
     Nav n;
     n.b = {{804, 54, 173, 48}};
     n.cur = -1;
     Layer l([&] {
         uipic("backlog/back", 0, 0);
-        if (most > 0) {
-            float h = std::max(24.f, HGT * HGT / total);
-            rect(990, TOP + (HGT - h) * pos / most, 5, h, {200, 170, 110, 220});
-        }
+        uipic("backlog/tip_gauge", 945, 152);
+        if (most > 0) uipic("backlog/btn_scroll_slider_off", 943, 152 + 215 * pos / most);
         {
-            Clip c(50, TOP - 4, 936, HGT + 8);
+            Clip c(50, TOP, 890, HGT);
             for (int i = 0; i < (int)e.size(); i++) {
                 float y = TOP + e[i].y - pos;
                 if (y > TOP + HGT || y + e[i].h < TOP) continue;
-                if (i == cur) rect(58, y - 5, 922, e[i].h - 4, {200, 40, 60, 46});
+                if (i == cur) pic(ui("saveload/btn_plate_back_over"), 65, y, 1, nullptr, 865, e[i].h);
+                y += 6;
                 if (!log[i].voice.empty()) {   // a voice that can be heard again
                     bool now = i == cur && sound.playing(Sound::VOICE);
                     for (int b = 0; b < 3; b++) {
                         float hh = now ? 6 + 6 * fabsf(sinf(NOW / 140 + b)) : 5 + 3 * b;
-                        rect(62 + b * 4, y + 12 - hh / 2 + 2, 2, hh, {226, 200, 130, 255});
+                        rect(75 + b * 4, y + 14 - hh / 2 + 2, 2, hh, {226, 200, 130, 255});
                     }
                 }
                 if (!log[i].who.empty()) put(e[i].name, X, y, GOLD);
-                put(e[i].text, X, y + (log[i].who.empty() ? 0 : 27));
+                put(e[i].text, X, y + (log[i].who.empty() ? 0 : ROW));
             }
         }
         uipic(string("backlog/btn_back_") + (n.cur == 0 ? "over" : "off"), 804, 54);
@@ -260,21 +257,33 @@ inline void history_screen(const std::deque<LogLine> &log) {
     }, true);
     auto see = [&] {   // scrolls until the marked line is on screen
         if (cur < 0) return;
+        loose = false;
         if (e[cur].y < pos) pos = e[cur].y;
         if (e[cur].y + e[cur].h > pos + HGT) pos = e[cur].y + e[cur].h - HGT;
     };
     for (;;) {
         frame();
         if (in.press) n.cur = n.under(in.px, in.py), drag = n.cur < 0;
-        if (in.touching && drag) pos -= in.dragy;
-        pos -= in.scroll;
+        if (in.touching && drag) pos -= in.dragy, loose = true;
+        if (in.scroll) pos -= in.scroll, loose = true;
+        else if (loose && !in.touching) {   // on to the nearest entry
+            float to = most;
+            for (auto &x : e)
+                if (fabsf(x.y - pos) < fabsf(to - pos)) to = x.y;
+            pos += (std::min(to, most) - pos) * 0.25f;
+            if (fabsf(std::min(to, most) - pos) < 0.5f) {
+                pos = std::min(to, most), loose = false;
+                while (cur + 1 < (int)e.size() && e[cur].y < pos) cur++;   // the marked entry comes along
+                while (cur > 0 && e[cur].y + e[cur].h > pos + HGT) cur--;
+            }
+        }
         if (in.rep & K_UP && cur > 0) cur--, see();
         if (in.rep & K_DOWN) {
             if (cur + 1 < (int)e.size()) cur++, see();
             else if (in.down & K_DOWN) return;
         }
         if (in.down & (K_L | K_ZL | K_LEFT) || in.down & (K_R | K_ZR | K_RIGHT)) {
-            pos = clampf(pos + (in.down & (K_L | K_ZL | K_LEFT) ? -1 : 1) * (HGT - 40), 0, most);
+            pos = clampf(pos + (in.down & (K_L | K_ZL | K_LEFT) ? -1 : 1) * HGT, 0, most), loose = true;
             for (cur = 0; cur + 1 < (int)e.size() && e[cur].y < pos;) cur++;
         }
         pos = clampf(pos, 0, most);

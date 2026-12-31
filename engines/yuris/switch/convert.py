@@ -524,6 +524,7 @@ def main():
     if not o.story_only:
         shutil.copyfile(os.path.join(pac, 'op_movie.mpg'), os.path.join(o.out, 'op.mpg'))
     fonts(o, st.ops + lists)
+    letter_button(o.out)
     return 1 if gone or st.unknown else 0
 
 
@@ -557,6 +558,34 @@ def fonts(o, lines):
     subset.save_font(f, os.path.join(o.out, 'cjk.otf'), opt)
     lack = [chr(c) for c in need if c not in f.getBestCmap()]
     print('Japanese font: %d characters, in neither font: %s' % (len(need), lack))
+
+
+def letter_button(out):
+    """saveload/btn_pagea_*.png: the page button of the automatic and the quick save, which the game does not have.
+
+    An A on the game's own page button. The button without a number comes from its ten pictures: where a number can stand, the
+    colour is a plane laid through the pixels around it."""
+    from PIL import Image, ImageDraw, ImageFont
+    name = os.path.join(out, 's', 'saveload', 'btn_page%s_%s.png')
+    font = ImageFont.truetype(os.path.join(out, 'latin.ttf'), 232)
+    for state in ('off', 'on'):
+        a = np.stack([np.asarray(Image.open(name % ('%02d' % i, state)).convert('RGBA')).astype(float) for i in range(1, 11)])
+        pic = a.max(0)
+        y, x = np.mgrid[0:34, 0:34]
+        disc = np.hypot(x - 16.6, y - 16.6) < 11
+        number = np.zeros((34, 34), bool)
+        number[10:24, 6:28] = True
+        around = np.zeros((34, 34), bool)
+        around[8:26, 5:29] = True
+        around &= disc & ~number
+        plane = np.linalg.lstsq(np.c_[x[around], y[around], np.ones(around.sum())], pic[around][:, :3], rcond=None)[0]
+        put = number & disc
+        pic[put, :3] = np.c_[x[put], y[put], np.ones(put.sum())] @ plane
+        ink = tuple(int(v) for v in a[:, 10:24, 8:26, :3].min((0, 1, 2))) + (255,)
+        mask = Image.new('L', (34 * 16, 34 * 16), 0)
+        ImageDraw.Draw(mask).text((269, 346), 'A', 255, font=font, anchor='ms', stroke_width=5)
+        button = Image.fromarray(pic.round().clip(0, 255).astype('uint8'), 'RGBA')
+        Image.composite(Image.new('RGBA', (34, 34), ink), button, mask.resize((34, 34), Image.LANCZOS)).save(name % ('a', state))
 
 
 if __name__ == '__main__':
