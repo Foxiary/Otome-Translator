@@ -458,7 +458,7 @@ struct Game {
         who = expand(name), words = expand(s);
         if (walk || seek) return;
         for (auto &k : vector<std::array<float, 3>>{{24, 33, 3}, {21.5f, 28.5f, 4}, {18.5f, 24, 5}}) {
-            laid = lay(words, k[0], 806, k[1]);
+            laid = lay(words, k[0], 759, k[1]);   // the patch for Windows ends its rows there too (linewrap.py, prop_px)
             if (laid.lines <= k[2]) break;
         }
     }
