@@ -84,6 +84,17 @@ class SCE:
             strings.append(text)
         struct.pack_into("<I", self.body, place, strings.index(text) << 16 | STRING)
 
+    def move(self, function, codes, end):
+        """Write the code (u32 words) of some functions that follow each other, up to `end`. The
+        game reads them one after the other, so they have to fill the space."""
+        place = self.code(function)[0]
+        if place + 4 * sum(map(len, codes)) != end:
+            raise ValueError("the code does not fill the space")
+        for f, words in enumerate(codes, function):
+            struct.pack_into("<I", self.body, FUNCTIONS + 0x80 * f + 4, place)
+            struct.pack_into("<%dI" % len(words), self.body, place, *words)
+            place += 4 * len(words)
+
     def menu(self):
         """-> [text] of the menu rows, "" where a row is a separator or an end."""
         return [_text(self.body[o:o + MENU_TEXT]) for o in self._rows()]

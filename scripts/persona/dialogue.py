@@ -8,6 +8,7 @@ scene titles and choices between them. The ID is the function and the number of
 the text call in it. With a third argument the translations of that sheet are
 carried over into the new one.
 
+The sheet has a column for each language (LANGUAGES); build.py takes one of them.
 A line that some row before it already has, from the same speaker, may stay
 empty: it takes the translation of that row (column "Giống dòng").
 build.py calls read() and put().
@@ -32,7 +33,8 @@ KINDS = {"text": "Lời dẫn", "thought": "Độc thoại", "scene": "TÊN CẢ
 VOICES = ["CHR", "ERI", "RAU", "FIL", "RIC", "REM", "DAR", "LUC", "MEG", "CAR", "CHA", "HEL"]     # rows 0.. of CharList
 MORE_VOICES = {"VAL": 16, "ALT": 17, "BYU": 18}     # "$AA" is row 19, "$AB" row 20, ...
 MARKS = {"{Christine}": "\x05\u8000\u8000\u8de7", "{Daaé}": "\x05\u8000\u8000\u8de6", "<br>": "\b"}
-HEADER = ["ID", "Loại / Người nói", "Tiếng Nhật", "Tiếng Việt", "Ghi chú", "Giống dòng", "File giọng"]
+LANGUAGES = {"vi": "Tiếng Việt", "en": "Tiếng Anh"}       # titles of their columns
+HEADER = ["ID", "Loại / Người nói", "Tiếng Nhật", LANGUAGES["vi"], "Ghi chú", "Giống dòng", "File giọng", LANGUAGES["en"]]
 SPEAKERS = "Tên nhân vật"
 LONGEST = {None: 150, "choice": 38, "scene": 24}     # characters that fit: three message lines, a choice, a save slot
 
@@ -84,6 +86,7 @@ def code(text, where):
 
 
 def write(path, rows, speakers, old=None):
+    """old: {language: {id: translation}}"""
     from openpyxl import Workbook
     from openpyxl.formatting.rule import FormulaRule
     from openpyxl.styles import Alignment, Font, PatternFill
@@ -111,7 +114,7 @@ def write(path, rows, speakers, old=None):
     for route, id_, kind, who, text, voice, _ in rows:
         sheet = sheets[route]
         if route not in count:
-            _heading(sheet, HEADER, (16, 24, 60, 60, 30, 16, 22), bold, head)
+            _heading(sheet, HEADER, (16, 24, 60, 60, 30, 16, 22, 60), bold, head)
         key = kind, who, text
         same = first.setdefault(key, id_)
         n = count.setdefault(route, [0, 0])
@@ -119,14 +122,15 @@ def write(path, rows, speakers, old=None):
         n[1] += same == id_
         label = KINDS.get(kind) or show(speakers.get(who, who))
         repeated = same != id_
-        sheet.append([id_, label, show(text), old.get(id_), None, same if repeated else None, voice or None])
-        for cell, plain in zip(sheet[n[0] + 1], (False, True, not repeated, True, True, not repeated, False)):
+        sheet.append([id_, label, show(text), old.get("vi", {}).get(id_), None, same if repeated else None, voice or None,
+                      old.get("en", {}).get(id_)])
+        for cell, plain in zip(sheet[n[0] + 1], (False, True, not repeated, True, True, not repeated, False, True)):
             cell._style = copy(looks[fills.get(kind), plain])
     limit = PatternFill("solid", bgColor="F4CCCC")
     too_long = "LEN($D2)>IF($B2=\"%s\",%d,IF($B2=\"%s\",%d,%d))" % (
         KINDS["choice"], LONGEST["choice"], KINDS["scene"], LONGEST["scene"], LONGEST[None])
     for sheet in sheets.values():
-        sheet.auto_filter.ref = "A1:G%d" % sheet.max_row
+        sheet.auto_filter.ref = "A1:H%d" % sheet.max_row
         sheet.conditional_formatting.add("D2:D%d" % sheet.max_row, FormulaRule(formula=[too_long], fill=limit))
     _heading(names, ["Tiếng Nhật", "Tiếng Việt", "Ghi chú"], (30, 30, 40), bold, head)
     for jp, vi in speakers.items():
@@ -164,22 +168,30 @@ def _heading(sheet, titles, widths, bold, fill):
     sheet.freeze_panes = "A2"
 
 
-def read(path):
-    """-> {id: translation}, {Japanese name: Vietnamese name}"""
+def read(path, language="vi"):
+    """-> {id: translation}, {Japanese name: name}"""
     from openpyxl import load_workbook
     book = load_workbook(path, read_only=True, data_only=True)
     done, names = {}, {}
     for sheet in book:
-        rows = sheet.iter_rows(min_row=2, max_col=4, values_only=True)
-        if sheet.title == SPEAKERS:
-            names = {r[0]: str(r[1]) for r in rows if r[0] and r[1]}
-        elif sheet.title in ROUTES.values():
-            done.update((r[0], str(r[3])) for r in rows if r[0] and r[3] is not None and str(r[3]).strip())
+        if sheet.title != SPEAKERS and sheet.title not in ROUTES.values():
+            continue
+        rows = sheet.iter_rows(values_only=True)
+        titles = next(rows)
+        if LANGUAGES[language] not in titles:
+            if sheet.title == SPEAKERS:     # names.json has them
+                continue
+            raise ValueError("%s: no column %s" % (sheet.title, LANGUAGES[language]))
+        column = titles.index(LANGUAGES[language])
+        found = {r[0]: str(r[column]) for r in rows if r[0] and r[column] is not None and str(r[column]).strip()}
+        (names if sheet.title == SPEAKERS else done).update(found)
     return done, names
 
 
-def put(sce, rows, done, speakers):
-    """Set the translations into the scenario. -> ({Japanese scene title: title}, lines left)"""
+def put(sce, rows, done, speakers, shorten=str, split=str, check_choice=str):
+    """Set the translations into the scenario; shorten(title) is what the save slots will show and
+    split(text) a line with its page breaks (pages.py), check_choice(text) a choice.
+    -> ({Japanese scene title: whole title}, lines left)"""
     first, titles, left = {}, {}, 0
     for _, id_, kind, who, text, _, (f, place, speaker_place) in rows:
         key = kind, who, text
@@ -188,7 +200,7 @@ def put(sce, rows, done, speakers):
         new = done.get(id_) or first.get(key)
         if new:
             new = code(new, id_)
-            sce.set_argument(f, place, new)
+            sce.set_argument(f, place, {"scene": shorten, "choice": check_choice}.get(kind, split)(new))
             if kind == "scene":
                 titles.setdefault(text, new)
         else:
@@ -200,10 +212,13 @@ def put(sce, rows, done, speakers):
 
 def main(game, out, translated=None):
     load = lambda name: open(os.path.join(game, name), "rb").read()
-    speakers = json.load(open(os.path.join(HERE, "names.json"), encoding="utf-8"))["speakers"]
+    speakers = json.load(open(os.path.join(HERE, "vi", "names.json"), encoding="utf-8"))["speakers"]
     characters = [t for _, t in gsx_db.GSDB(load("PersonA.gsdb")).strings("CharList")]
     rows = lines(gsx_sce.SCE(load("PersonA.sce")), characters)
-    done, names = read(translated) if translated else ({}, {})
+    done, names = {}, {}
+    for language in LANGUAGES if translated else ():
+        done[language], more = read(translated, language)
+        names = names or more
     used = {who for _, _, _, who, *_ in rows if who and "\x05" not in who}
     missing = used - set(speakers)
     if missing:

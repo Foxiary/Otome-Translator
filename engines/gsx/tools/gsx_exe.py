@@ -6,7 +6,7 @@
            MS Mincho, the file's serif face is listed under that name, so the
            game's Mincho setting works.
   glyphs   One function draws a character and measures it. Latin characters
-           (below U+0370 and U+1E00-1FFF) are taken from the file's faces, the
+           (below U+0370, U+1E00-1FFF and the dashes – —) are taken from the file's faces, the
            serif one for Mincho and the sans one for the others; Japanese
            characters keep the font the game asked for.
   tops     A glyph was cut off at the top of its line, which cuts the marks of
@@ -168,6 +168,10 @@ def _code(origin, imports, font_file, serif, sans):
     a.cmp(EAX, 0x1E00)
     a.jcc(JB, "select")
     a.cmp(EAX, 0x2000)
+    a.jcc(JB, "latin")
+    a.cmp(EAX, 0x2013)
+    a.jcc(JB, "select")
+    a.cmp(EAX, 0x2015)
     a.jcc(JAE, "select")
     a.label("latin")
     a.mov(EDX, at(GETOBJECT))

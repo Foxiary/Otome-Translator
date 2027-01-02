@@ -1,20 +1,18 @@
 #!/usr/bin/env python3
-"""Draw the Vietnamese UI pictures of PersonA (texts: ui_text.json).
+"""Draw the UI pictures of PersonA in another language (texts: vi/ui_text.json, en/ui_text.json).
 
 Each picture is made from the game's own: the Japanese text is taken out and the
-Vietnamese drawn in the same colours. Where several pictures share a background
+new one drawn in the same colours. Where several pictures share a background
 (menu buttons, option buttons, page headers) the clean background is put together
 from them; elsewhere the text is filled in from what surrounds it.
 
-draw(pictures) -> {name: RGBA array}, pictures = {name: RGBA array} of the game.
+draw(pictures, fonts, texts) -> {name: RGBA array}, pictures = {name: RGBA array} of the game.
 """
-import json
 import os
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-HERE = os.path.dirname(os.path.abspath(__file__))
 SCALE = 4
 FONTS = {"bold": "SourceSerif4-Bold.ttf", "semi": "SourceSerif4-SemiBold.ttf"}
 
@@ -198,22 +196,19 @@ OPTION_LABELS = {       # box of the Japanese label, middle of the new one
 }
 
 
-def draw(pictures, fonts, texts=None):
-    texts = texts or json.load(open(os.path.join(HERE, "ui_text.json"), encoding="utf-8"))
+def draw(pictures, fonts, texts):
     say, paint, out = texts["images"], Painter(fonts), {}
     get = lambda name: pictures[name].astype(np.float32).copy()
 
-    for group, size in (("IF_TLB", 15.5), ("IF_EXB", 15.5)):
+    for group in "IF_TLB", "IF_EXB":        # the title menu keeps its English words only, without captions
         for i in range(1, 6):
             name = "%s%02d" % (group, i)
-            p = get(name + "n")
-            p[:, 196:] = 0
-            paint.text(p, say[name], 275, 29, size, "title", align="right")
-            out[name + "n"] = p
-            p = get(name + "h")
-            p[:, 196:] = np.median(p[1:4, 196:], 0)
-            paint.text(p, say[name], 275, 29, size, "title_h", align="right")
-            out[name + "h"] = p
+            for state, style in (("n", "title"), ("h", "title_h")):
+                p = get(name + state)
+                p[:, 196:] = 0 if state == "n" else np.median(p[1:4, 196:], 0)
+                if name in say:
+                    paint.text(p, say[name], 275, 29, 15.5, style, align="right")
+                out[name + state] = p
 
     for state, style in (("n", "menu"), ("h", "light"), ("d", "grey")):
         blank = get("IF_MNB01" + ("n" if state == "h" else state))
