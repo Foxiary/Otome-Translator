@@ -26,8 +26,6 @@ STYLES = {
                  glow=(16, 16, 18)),
     "grey": dict(fill=[(92, 92, 92), (84, 85, 85), (62, 62, 62), (80, 80, 80)], glow=(18, 18, 18), radius=1.0, strength=1.2),
     "ink": dict(fill=[(44, 23, 16)]),
-    "title": dict(fill=[(255, 248, 244)], glow=(120, 14, 24), radius=2.0, strength=1.5),
-    "title_h": dict(fill=[(255, 252, 226)], glow=(255, 158, 0), radius=2.4, strength=1.4),
     "header": dict(fill=[(245, 187, 110), (240, 182, 107), (232, 172, 101)]),
     "dialog": dict(fill=[(220, 183, 140)], glow=(12, 2, 2), radius=1.0, strength=1.0),
     "brown": dict(fill=[(73, 49, 15)]),
@@ -202,13 +200,11 @@ def draw(pictures, fonts, texts):
 
     for group in "IF_TLB", "IF_EXB":        # the title menu keeps its English words only, without captions
         for i in range(1, 6):
-            name = "%s%02d" % (group, i)
-            for state, style in (("n", "title"), ("h", "title_h")):
-                p = get(name + state)
+            for state in "nh":
+                name = "%s%02d%s" % (group, i, state)
+                p = get(name)
                 p[:, 196:] = 0 if state == "n" else np.median(p[1:4, 196:], 0)
-                if name in say:
-                    paint.text(p, say[name], 275, 29, 15.5, style, align="right")
-                out[name + state] = p
+                out[name] = p
 
     for state, style in (("n", "menu"), ("h", "light"), ("d", "grey")):
         blank = get("IF_MNB01" + ("n" if state == "h" else state))

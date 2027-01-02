@@ -80,7 +80,7 @@ def script(data, characters, done, names, texts, shorten, fit):
     """-> the new scenario, {Japanese scene title: title}"""
     sce = gsx_sce.SCE(data)
     titles, left = dialogue.put(sce, dialogue.lines(sce, characters), done, names["speakers"], shorten, fit.split,
-                                fit.check_choice)
+                                fit.choice)
     if done:
         print("%d lines of the story are still Japanese" % left)
     unused = set(texts["script"])

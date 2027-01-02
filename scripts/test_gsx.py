@@ -97,9 +97,10 @@ class Pages(unittest.TestCase):
     def test_titles_and_choices(self):
         self.assertEqual(self.texts.title("A Cold Gaze"), "A Cold Gaze")
         self.assertEqual(self.texts.title("A title that is too long for it"), pages.PAGE + "A title that is too long for it")
-        self.texts.check_choice("x" * 56)
+        for length, packed in (39, 39), (40, 46), (49, 49), (50, 56), (56, 56):     # all letters are half an em
+            self.assertEqual(self.texts.choice("x" * length), "x" * length + chr(pages.BLANKS[0]) * (packed - length))
         with self.assertRaises(ValueError):
-            self.texts.check_choice("x" * 57)
+            self.texts.choice("x" * 57)
 
 
 class Translations(unittest.TestCase):

@@ -43,7 +43,7 @@ What is worth knowing:
   rows of `CharList` from 19 on.
 - A message has room for three lines, about 150 characters. A longer one goes on in a second box; the calls
   of the story stay as they are, so saves do too. Saved on the second box, it starts again with the first.
-- Choices over 40 and over 50 characters get smaller letters. All endings do if one of them is long.
+- Choices that are too wide for their plate (about 42 characters) get smaller letters. All endings do if one of them is long.
 - A scene title that is too long for its plate in the memory list scrolls. A save slot cuts it at a word
   (the original cuts at 10 characters; `build.py` changes that number).
 - New functions take the place of some that nothing calls (`pages.add_functions`). The game reads the

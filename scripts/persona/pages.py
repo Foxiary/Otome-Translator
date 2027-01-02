@@ -45,7 +45,7 @@ GAP = "          "  # before it starts again
 STEP, REST = 20, 12     # milliseconds between two pixels, to which drawing adds as much; steps before it moves
 ENDING, ENDING_SIZE = 326, 24   # pixels for an ending, and its letters
 CHOICE = 398        # pixels for a choice
-CHOICE_SIZES = (0, 10, 20), (41, 8, 16), (51, 7, 14)        # from this length on: size, which is this many pixels
+CHOICE_SIZES = (0, 10, 20), (46, 8, 16), (56, 7, 14)        # from this length on: size, which is this many pixels
 CODED = 0x100       # in a string, a width of n pixels is the character n + CODED
 LATIN, MORE_LATIN = range(0x20, 0x180), range(0x1E00, 0x1F00)       # letters whose width the scenario knows
 
@@ -97,11 +97,13 @@ class Texts:
         return PAGE * (sum(pixels(self.faces[0], c) for c in string) > PLATE) + string
 
 
-    def check_choice(self, string):
-        size = max(s for s in CHOICE_SIZES if len(string) >= s[0])[2]
-        if max(sum(face.get(c, 1) for c in string) for face in self.faces) * size > CHOICE:
-            raise ValueError("no room for the choice %r" % string)
-        return string
+    def choice(self, string):
+        """-> the choice; a wide one with empty letters at its end, because the scenario goes by the length"""
+        width = max(sum(face.get(c, 1) for c in string) for face in self.faces)
+        for (length, _, height), after in zip(CHOICE_SIZES, [s[0] for s in CHOICE_SIZES[1:]] + [len(string) + 1]):
+            if len(string) < after and width * height <= CHOICE:
+                return string.ljust(length, chr(BLANKS[0]))
+        raise ValueError("no room for the choice %r" % string)
 
     def long_ending(self, endings):
         return any(sum(self.faces[0].get(c, 1) for c in e) * ENDING_SIZE > ENDING for e in endings)

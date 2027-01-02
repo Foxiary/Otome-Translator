@@ -188,9 +188,9 @@ def read(path, language="vi"):
     return done, names
 
 
-def put(sce, rows, done, speakers, shorten=str, split=str, check_choice=str):
+def put(sce, rows, done, speakers, shorten=str, split=str, choice=str):
     """Set the translations into the scenario; shorten(title) is what the save slots will show and
-    split(text) a line with its page breaks (pages.py), check_choice(text) a choice.
+    split(text) a line with its page breaks (pages.py), choice(text) a choice.
     -> ({Japanese scene title: whole title}, lines left)"""
     first, titles, left = {}, {}, 0
     for _, id_, kind, who, text, _, (f, place, speaker_place) in rows:
@@ -200,7 +200,7 @@ def put(sce, rows, done, speakers, shorten=str, split=str, check_choice=str):
         new = done.get(id_) or first.get(key)
         if new:
             new = code(new, id_)
-            sce.set_argument(f, place, {"scene": shorten, "choice": check_choice}.get(kind, split)(new))
+            sce.set_argument(f, place, {"scene": shorten, "choice": choice}.get(kind, split)(new))
             if kind == "scene":
                 titles.setdefault(text, new)
         else:
